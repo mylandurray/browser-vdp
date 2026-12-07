@@ -10,8 +10,11 @@ import {
   Trash2,
   Check,
   ChevronDown,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import type { VdpPreset, WorkflowStep } from '../types/vdp';
+import type { Theme } from '../lib/theme';
 
 interface StepNavProps {
   currentStep: WorkflowStep;
@@ -24,6 +27,8 @@ interface StepNavProps {
   onImportPresetFile: (file: File) => void;
   onApplyPreset: (preset: VdpPreset) => void;
   onDeleteRecentPreset: (id: string) => void;
+  theme: Theme;
+  onToggleTheme: () => void;
 }
 
 const STEPS: { step: WorkflowStep; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -44,6 +49,8 @@ export const StepNav: React.FC<StepNavProps> = ({
   onImportPresetFile,
   onApplyPreset,
   onDeleteRecentPreset,
+  theme,
+  onToggleTheme,
 }) => {
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [presetName, setPresetName] = useState('');
@@ -142,8 +149,24 @@ export const StepNav: React.FC<StepNavProps> = ({
           })}
         </nav>
 
-        {/* Presets Popover */}
-        <div className="relative shrink-0" ref={popoverContainerRef}>
+        {/* Right Actions: Theme Toggle & Presets Popover */}
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            aria-pressed={theme === 'dark'}
+            title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="flex min-h-8 min-w-8 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--text)]"
+          >
+            {theme === 'dark' ? (
+              <Sun className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <Moon className="h-4 w-4" aria-hidden="true" />
+            )}
+          </button>
+
+          <div className="relative" ref={popoverContainerRef}>
           <button
             ref={triggerBtnRef}
             type="button"
@@ -272,6 +295,7 @@ export const StepNav: React.FC<StepNavProps> = ({
               )}
             </div>
           )}
+          </div>
         </div>
       </div>
     </header>

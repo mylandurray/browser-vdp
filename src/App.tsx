@@ -37,6 +37,14 @@ import {
 } from './lib/presets';
 import { findMissingPlaceholders } from './lib/templateEngine';
 import { generateSampleBasePdf, generateSampleSpreadsheet } from './lib/sampleData';
+import {
+  applyTheme,
+  getStoredTheme,
+  resolveInitialTheme,
+  saveTheme,
+  toggleThemeValue,
+  type Theme,
+} from './lib/theme';
 import { StepNav } from './components/StepNav';
 import { StepBasePdf } from './components/StepBasePdf';
 import { StepDataSources } from './components/StepDataSources';
@@ -98,6 +106,31 @@ export const App: React.FC = () => {
 
   const [recentPresets, setRecentPresets] = useState<VdpPreset[]>(() => loadRecentPresets());
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [theme, setTheme] = useState<Theme>(() => resolveInitialTheme());
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => {
+      if (!getStoredTheme()) {
+        setTheme(e.matches ? 'dark' : 'light');
+      }
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next = toggleThemeValue(prev);
+      saveTheme(next);
+      return next;
+    });
+  }, []);
 
   const setStep = useCallback((next: WorkflowStep) => {
     setStepState(next);
@@ -583,6 +616,8 @@ export const App: React.FC = () => {
         onImportPresetFile={handleImportPresetFile}
         onApplyPreset={applyPreset}
         onDeleteRecentPreset={handleDeleteRecentPreset}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
       />
 
       {/* Toast Notification */}

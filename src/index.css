@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
   color-scheme: light dark;
@@ -33,8 +34,46 @@
   --scroll-thumb-hover: #8f8f86;
 }
 
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111214;
+  --surface: #181a1e;
+  --surface-subtle: #202329;
+  --surface-hover: #2a2e37;
+  --border: #3f4654;
+  --border-subtle: #2b303b;
+  --text: #f3f4f6;
+  --text-secondary: #d8dce4;
+  --text-muted: #b2b8c6;
+  --accent: #6366f1;
+  --accent-hover: #818cf8;
+  --accent-soft: #262952;
+  --accent-border: #6366f1;
+  --accent-text: #c7d2fe;
+  --ring: #818cf8;
+  --danger: #f87171;
+  --danger-soft: #3b181c;
+  --danger-border: #991b1b;
+  --warning-text: #fde68a;
+  --warning-soft: #382a10;
+  --warning-border: #b45309;
+  --success: #34d399;
+  --success-hover: #10b981;
+  --success-soft: #0f2f26;
+  --success-border: #059669;
+  --canvas-bg: #14161a;
+  --canvas-dot: #2b303a;
+  --scroll-thumb: #464c5a;
+  --scroll-thumb-hover: #646c7e;
+}
+
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg: #111214;
     --surface: #181a1e;
     --surface-subtle: #202329;
