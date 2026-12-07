@@ -1,0 +1,86 @@
+import type { ExportSettings, NumberingRule, VdpField, VdpPreset } from '../types/vdp';
+
+const RECENT_PRESETS_KEY = 'pressflow_vdp_recent_presets_v1';
+const MAX_RECENT_PRESETS = 12;
+
+export function createPresetObject(
+  name: string,
+  fields: VdpField[],
+  numberingRules: NumberingRule[],
+  exportSettings: ExportSettings,
+  basePdfName?: string,
+): VdpPreset {
+  return {
+    version: 1,
+    id: crypto.randomUUID(),
+    name: name.trim() || 'Untitled Preset',
+    savedAt: new Date().toISOString(),
+    basePdfName,
+    fields,
+    numberingRules,
+    exportSettings,
+  };
+}
+
+export function serializePreset(preset: VdpPreset): string {
+  return JSON.stringify(preset, null, 2);
+}
+
+export function parsePresetJson(raw: string): VdpPreset {
+  const parsed = JSON.parse(raw) as Partial<VdpPreset>;
+  if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.fields)) {
+    throw new Error('Invalid VDP preset file format (expected version 1 preset JSON).');
+  }
+  return {
+    version: 1,
+    id: parsed.id || crypto.randomUUID(),
+    name: parsed.name || 'Imported Preset',
+    savedAt: parsed.savedAt || new Date().toISOString(),
+    basePdfName: parsed.basePdfName,
+    fields: parsed.fields,
+    numberingRules: Array.isArray(parsed.numberingRules) ? parsed.numberingRules : [],
+    exportSettings: parsed.exportSettings as ExportSettings,
+  };
+}
+
+export function loadRecentPresets(): VdpPreset[] {
+  try {
+    const raw = localStorage.getItem(RECENT_PRESETS_KEY);
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveRecentPreset(preset: VdpPreset): VdpPreset[] {
+  const existing = loadRecentPresets().filter((p) => p.id !== preset.id && p.name !== preset.name);
+  const next = [preset, ...existing].slice(0, MAX_RECENT_PRESETS);
+  try {
+    localStorage.setItem(RECENT_PRESETS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore quota errors
+  }
+  return next;
+}
+
+export function deleteRecentPreset(id: string): VdpPreset[] {
+  const next = loadRecentPresets().filter((p) => p.id !== id);
+  try {
+    localStorage.setItem(RECENT_PRESETS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore quota errors
+  }
+  return next;
+}
+
+export function downloadJsonFile(content: string, fileName: string): void {
+  const blob = new Blob([content], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName.endsWith('.json') ? fileName : `${fileName}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
