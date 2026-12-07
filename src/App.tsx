@@ -2,22 +2,28 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
+  DEFAULT_BLEED_OPTIONS,
   DEFAULT_CMYK_BLACK,
   DEFAULT_EXPORT_SETTINGS,
+  type BleedOptions,
   type CustomFontAsset,
   type ExportSettings,
   type LoadedPdf,
   type NumberingRule,
+  type PageSheetAssignments,
   type SpreadsheetData,
   type VdpField,
   type VdpPreset,
   type WorkflowStep,
 } from './types/vdp';
-import { loadBasePdf, openPdfJsDocument } from './lib/pdfLoader';
+import { inspectBasePdfBytes, loadAndMergePdfs, openPdfJsDocument } from './lib/pdfLoader';
+import { addBleedToPdf } from './lib/pdfBleed';
 import {
+  autoMapPagesToSheets,
   getAvailablePlaceholders,
   getTotalRecordCount,
   parseSpreadsheetFile,
+  setActiveSpreadsheetSheet,
 } from './lib/dataSources';
 import {
   createPresetObject,
@@ -71,11 +77,18 @@ export const App: React.FC = () => {
     return parsed === 2 ? 2 : 1;
   });
   const [basePdf, setBasePdf] = useState<LoadedPdf | null>(null);
+  const [originalBasePdf, setOriginalBasePdf] = useState<LoadedPdf | null>(null);
   const [pdfJsDoc, setPdfJsDoc] = useState<PDFDocumentProxy | null>(null);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
 
+  const [bleedOptions, setBleedOptions] = useState<BleedOptions>(DEFAULT_BLEED_OPTIONS);
+  const [bleedApplied, setBleedApplied] = useState(false);
+  const [bleedBusy, setBleedBusy] = useState(false);
+  const [bleedWarnings, setBleedWarnings] = useState<string[]>([]);
+
   const [spreadsheet, setSpreadsheet] = useState<SpreadsheetData | null>(null);
+  const [pageSheetAssignments, setPageSheetAssignments] = useState<PageSheetAssignments>({});
   const [dataError, setDataError] = useState<string | null>(null);
   const [numberingRules, setNumberingRules] = useState<NumberingRule[]>([]);
   const [fields, setFields] = useState<VdpField[]>([]);
@@ -143,31 +156,91 @@ export const App: React.FC = () => {
     };
   }, [pdfJsDoc]);
 
-  const recordCount = getTotalRecordCount(spreadsheet, numberingRules);
+  const recordCount = getTotalRecordCount(
+    spreadsheet,
+    numberingRules,
+    basePdf?.pageCount,
+    pageSheetAssignments,
+  );
 
-  const handleUploadPdf = async (file: File) => {
+  const handleUploadPdfs = async (files: File[], append = false) => {
+    if (files.length === 0) return;
     setPdfError(null);
     setPdfLoading(true);
     try {
-      const loaded = await loadBasePdf(file);
+      const existing = append ? (originalBasePdf ?? basePdf) : null;
+      const loaded = await loadAndMergePdfs(files, existing);
       const jsDoc = await openPdfJsDocument(loaded.bytes);
       setBasePdf(loaded);
+      setOriginalBasePdf(loaded);
       setPdfJsDoc(jsDoc);
+      setBleedApplied(false);
+      setBleedWarnings([]);
       // Clamp existing field page assignments if new PDF has fewer pages
       setFields((prev) =>
         prev.map((f) =>
           f.pageIndex >= loaded.pageCount ? { ...f, pageIndex: loaded.pageCount - 1 } : f,
         ),
       );
+      if (spreadsheet && spreadsheet.sheets.length > 1 && loaded.pageCount > 1) {
+        setPageSheetAssignments(autoMapPagesToSheets(loaded.pageCount, spreadsheet));
+      }
       setExportSettings((prev) => ({
         ...prev,
-        fileNamePrefix: file.name.replace(/\.pdf$/i, '') + '-vdp',
+        fileNamePrefix: loaded.fileName.replace(/\.pdf$/i, '') + '-vdp',
       }));
-      showToast(`Loaded "${loaded.fileName}" (${loaded.pageCount} page${loaded.pageCount > 1 ? 's' : ''}).`);
+      showToast(
+        `${append ? 'Added PDF — now' : 'Loaded'} "${loaded.fileName}" (${loaded.pageCount} page${loaded.pageCount > 1 ? 's' : ''}).`,
+      );
     } catch (err) {
       setPdfError(err instanceof Error ? err.message : 'Failed to parse PDF file.');
     } finally {
       setPdfLoading(false);
+    }
+  };
+
+  const handleApplyBleed = async () => {
+    const sourcePdf = originalBasePdf ?? basePdf;
+    if (!sourcePdf) return;
+    setPdfError(null);
+    setBleedBusy(true);
+    try {
+      const result = await addBleedToPdf(sourcePdf.bytes, bleedOptions);
+      const inspected = await inspectBasePdfBytes(result.bytes, sourcePdf.fileName);
+      inspected.pages = inspected.pages.map((p, idx) => ({
+        ...p,
+        sourceFileName: sourcePdf.pages[idx]?.sourceFileName ?? sourcePdf.fileName,
+      }));
+      const jsDoc = await openPdfJsDocument(inspected.bytes);
+      setBasePdf(inspected);
+      setPdfJsDoc(jsDoc);
+      setBleedApplied(true);
+      setBleedWarnings(result.warnings);
+      showToast(
+        `Applied ${bleedOptions.bleedMm} mm ${bleedOptions.mode} vector bleed to ${inspected.pageCount} page${inspected.pageCount > 1 ? 's' : ''}.`,
+      );
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'Failed to apply bleed to PDF.');
+    } finally {
+      setBleedBusy(false);
+    }
+  };
+
+  const handleRevertBleed = async () => {
+    if (!originalBasePdf) return;
+    setPdfError(null);
+    setBleedBusy(true);
+    try {
+      const jsDoc = await openPdfJsDocument(originalBasePdf.bytes);
+      setBasePdf(originalBasePdf);
+      setPdfJsDoc(jsDoc);
+      setBleedApplied(false);
+      setBleedWarnings([]);
+      showToast('Reverted to original uploaded PDF.');
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'Failed to revert PDF.');
+    } finally {
+      setBleedBusy(false);
     }
   };
 
@@ -205,8 +278,22 @@ export const App: React.FC = () => {
           fontSizePt: 14,
           lineHeight: 1.25,
           align: 'left',
+          verticalAlign: 'middle',
+          fitToBox: true,
+          minFontSizePt: 7,
           suppressBlankLines: true,
           color: { ...DEFAULT_CMYK_BLACK },
+          conditionalRules: [
+            {
+              id: crypto.randomUUID(),
+              column: 'Tier',
+              operator: 'equals',
+              value: 'VIP',
+              caseInsensitive: true,
+              color: { c: 0, m: 100, y: 100, k: 0 },
+              hideField: false,
+            },
+          ],
         },
         {
           id: crypto.randomUUID(),
@@ -284,8 +371,12 @@ export const App: React.FC = () => {
       ];
 
       setBasePdf(samplePdf);
+      setOriginalBasePdf(samplePdf);
       setPdfJsDoc(jsDoc);
+      setBleedApplied(false);
+      setBleedWarnings([]);
       setSpreadsheet(sampleSheet);
+      setPageSheetAssignments({});
       setNumberingRules([sampleRule]);
       setFields(sampleFields);
       setExportSettings((prev) => ({
@@ -305,12 +396,25 @@ export const App: React.FC = () => {
     setDataError(null);
     try {
       const parsed = await parseSpreadsheetFile(file);
-      if (parsed.rows.length === 0) {
+      const totalRowsAcrossSheets = parsed.sheets.reduce((sum, s) => sum + s.rows.length, 0);
+      if (totalRowsAcrossSheets === 0) {
         setDataError('The uploaded spreadsheet has no data rows.');
         return;
       }
       setSpreadsheet(parsed);
-      showToast(`Imported ${parsed.rows.length.toLocaleString()} rows from "${parsed.fileName}".`);
+      if (parsed.sheets.length > 1 && basePdf && basePdf.pageCount > 1) {
+        setPageSheetAssignments(autoMapPagesToSheets(basePdf.pageCount, parsed));
+        showToast(
+          `Imported "${parsed.fileName}" (${parsed.sheets.length} sheets) and auto-mapped PDF pages 1:1 to sheets.`,
+        );
+      } else {
+        setPageSheetAssignments({});
+        showToast(
+          `Imported ${parsed.rows.length.toLocaleString()} rows from "${parsed.fileName}"${
+            parsed.sheets.length > 1 ? ` (${parsed.sheets.length} sheets)` : ''
+          }.`,
+        );
+      }
     } catch (err) {
       setDataError(err instanceof Error ? err.message : 'Failed to parse spreadsheet.');
     }
@@ -351,6 +455,7 @@ export const App: React.FC = () => {
       numberingRules,
       exportSettings,
       basePdf?.fileName,
+      pageSheetAssignments,
     );
     const updated = saveRecentPreset(preset);
     setRecentPresets(updated);
@@ -373,6 +478,9 @@ export const App: React.FC = () => {
     setNumberingRules(preset.numberingRules ?? []);
     if (preset.exportSettings) {
       setExportSettings(preset.exportSettings);
+    }
+    if (preset.pageSheetAssignments) {
+      setPageSheetAssignments(preset.pageSheetAssignments);
     }
 
     const avail = new Set(
@@ -492,7 +600,14 @@ export const App: React.FC = () => {
             pdfJsDoc={pdfJsDoc}
             loading={pdfLoading}
             error={pdfError}
-            onUploadPdf={handleUploadPdf}
+            bleedOptions={bleedOptions}
+            bleedApplied={bleedApplied}
+            bleedBusy={bleedBusy}
+            bleedWarnings={bleedWarnings}
+            onChangeBleedOptions={setBleedOptions}
+            onApplyBleed={handleApplyBleed}
+            onRevertBleed={handleRevertBleed}
+            onUploadPdfs={handleUploadPdfs}
             onLoadSample={handleLoadSampleJob}
             onNext={() => setStep(2)}
           />
@@ -500,13 +615,31 @@ export const App: React.FC = () => {
 
         {step === 2 && (
           <StepDataSources
+            basePdf={basePdf}
             spreadsheet={spreadsheet}
             numberingRules={numberingRules}
+            pageSheetAssignments={pageSheetAssignments}
             onUploadSpreadsheet={handleUploadSpreadsheet}
-            onClearSpreadsheet={() => setSpreadsheet(null)}
+            onClearSpreadsheet={() => {
+              setSpreadsheet(null);
+              setPageSheetAssignments({});
+            }}
+            onSelectActiveSheet={(sheetName) => {
+              if (spreadsheet) {
+                setSpreadsheet(setActiveSpreadsheetSheet(spreadsheet, sheetName));
+              }
+            }}
+            onChangePageSheetAssignments={setPageSheetAssignments}
+            onAutoMapPagesToSheets={() => {
+              if (basePdf && spreadsheet) {
+                setPageSheetAssignments(autoMapPagesToSheets(basePdf.pageCount, spreadsheet));
+                showToast('Auto-mapped PDF pages 1:1 to spreadsheet sheets.');
+              }
+            }}
             onLoadSampleSpreadsheet={() => {
               const s = generateSampleSpreadsheet();
               setSpreadsheet(s);
+              setPageSheetAssignments({});
               showToast(`Loaded sample CSV (${s.rows.length} attendees).`);
             }}
             onChangeNumberingRules={setNumberingRules}
@@ -522,6 +655,7 @@ export const App: React.FC = () => {
             pdfJsDoc={pdfJsDoc}
             spreadsheet={spreadsheet}
             numberingRules={numberingRules}
+            pageSheetAssignments={pageSheetAssignments}
             fields={fields}
             customFonts={customFonts}
             onChangeFields={setFields}
@@ -536,6 +670,7 @@ export const App: React.FC = () => {
             basePdf={basePdf}
             spreadsheet={spreadsheet}
             numberingRules={numberingRules}
+            pageSheetAssignments={pageSheetAssignments}
             fields={fields}
             customFonts={customFonts}
             exportSettings={exportSettings}

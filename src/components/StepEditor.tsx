@@ -23,19 +23,23 @@ import {
   type FieldType,
   type LoadedPdf,
   type NumberingRule,
+  type PageSheetAssignments,
   type SpreadsheetData,
   type VdpField,
 } from '../types/vdp';
 import { cmykToPreviewCss, mmToPt, ptToMm, roundMm } from '../lib/coordinates';
 import {
   buildLongestValuesRecord,
+  getAssignedSheetForPage,
   getAvailablePlaceholders,
   getRecordAtIndex,
-  getTotalRecordCount,
+  getRecordCountForSheet,
 } from '../lib/dataSources';
 import {
   checkTextOverflow,
+  computeFitFontSize,
   findMissingPlaceholders,
+  resolveFieldStyle,
   resolveTemplate,
 } from '../lib/templateEngine';
 import { binaryToBarRuns, generateCode128Bars, generateQrMatrix } from '../lib/barcodeVector';
@@ -47,6 +51,7 @@ interface StepEditorProps {
   pdfJsDoc: PDFDocumentProxy;
   spreadsheet: SpreadsheetData | null;
   numberingRules: NumberingRule[];
+  pageSheetAssignments: PageSheetAssignments;
   fields: VdpField[];
   customFonts: CustomFontAsset[];
   onChangeFields: (fields: VdpField[]) => void;
@@ -76,6 +81,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   pdfJsDoc,
   spreadsheet,
   numberingRules,
+  pageSheetAssignments,
   fields,
   customFonts,
   onChangeFields,
@@ -90,8 +96,6 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   const [showBleedBox, setShowBleedBox] = useState(true);
   const [snapEnabled, setSnapEnabled] = useState(true);
 
-  // Record preview scrubbing
-  const totalRecords = getTotalRecordCount(spreadsheet, numberingRules);
   const [recordIndex, setRecordIndex] = useState(0);
   const [previewLongest, setPreviewLongest] = useState(false);
 
@@ -102,31 +106,43 @@ export const StepEditor: React.FC<StepEditorProps> = ({
 
   const pageMeta = basePdf.pages[Math.min(currentPageIndex, basePdf.pageCount - 1)];
 
-  // Clamp record index when data changes
+  const { sheet: activePageSheet, skipped: pageSkipped } = useMemo(
+    () => getAssignedSheetForPage(spreadsheet, pageMeta.pageIndex, pageSheetAssignments),
+    [spreadsheet, pageMeta.pageIndex, pageSheetAssignments],
+  );
+
+  const totalRecords = getRecordCountForSheet(activePageSheet, numberingRules);
+
+  // Clamp record index when data or page sheet changes
   const safeRecordIndex = totalRecords > 0 ? Math.max(0, Math.min(recordIndex, totalRecords - 1)) : 0;
 
   const placeholders = useMemo(
-    () => getAvailablePlaceholders(spreadsheet, numberingRules),
-    [spreadsheet, numberingRules],
+    () => getAvailablePlaceholders(spreadsheet, numberingRules, activePageSheet),
+    [spreadsheet, numberingRules, activePageSheet],
   );
 
   const availableKeySet = useMemo(() => new Set(placeholders.map((p) => p.key)), [placeholders]);
 
+  const currentPageFields = useMemo(
+    () => fields.filter((f) => f.pageIndex === pageMeta.pageIndex),
+    [fields, pageMeta.pageIndex],
+  );
+
   const missingPlaceholders = useMemo(
-    () => findMissingPlaceholders(fields, availableKeySet),
-    [fields, availableKeySet],
+    () => findMissingPlaceholders(currentPageFields, availableKeySet),
+    [currentPageFields, availableKeySet],
   );
 
   const longestRecord = useMemo(
-    () => buildLongestValuesRecord(spreadsheet, numberingRules),
-    [spreadsheet, numberingRules],
+    () => buildLongestValuesRecord(spreadsheet, numberingRules, activePageSheet),
+    [spreadsheet, numberingRules, activePageSheet],
   );
 
   const activeRecord = useMemo(() => {
     if (previewLongest) return longestRecord;
     if (totalRecords === 0) return {};
-    return getRecordAtIndex(safeRecordIndex, spreadsheet, numberingRules);
-  }, [previewLongest, longestRecord, totalRecords, safeRecordIndex, spreadsheet, numberingRules]);
+    return getRecordAtIndex(safeRecordIndex, spreadsheet, numberingRules, activePageSheet);
+  }, [previewLongest, longestRecord, totalRecords, safeRecordIndex, spreadsheet, numberingRules, activePageSheet]);
 
   // Render pdf.js base artwork canvas whenever page or zoom changes
   useEffect(() => {
@@ -167,29 +183,51 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   const pageCssHeight = pageMeta.visualHeightPt * zoom;
 
   // Key excluding xMm/yMm so dragging a field does not re-measure text overflow on every frame
-  const overflowMeasureSignature = fields
+  const overflowMeasureSignature = currentPageFields
     .filter((f) => f.type === 'text')
-    .map((f) => `${f.id}|${f.template}|${f.widthMm}|${f.heightMm}|${f.fontId}|${f.fontSizePt}|${f.lineHeight}|${f.suppressBlankLines}`)
+    .map(
+      (f) =>
+        `${f.id}|${f.template}|${f.widthMm}|${f.heightMm}|${f.fontId}|${f.fontSizePt}|${f.lineHeight}|${f.suppressBlankLines}|${f.fitToBox ? 1 : 0}|${f.minFontSizePt ?? 4}`,
+    )
     .join(';;');
 
-  const overflowFieldIds = useMemo(() => {
-    const set = new Set<string>();
+  const { overflowFieldIds, fittedFontSizes } = useMemo(() => {
+    const overSet = new Set<string>();
+    const fitMap = new Map<string, number>();
     if (!measureCanvasRef.current && typeof document !== 'undefined') {
       measureCanvasRef.current = document.createElement('canvas');
     }
     const ctx = measureCanvasRef.current?.getContext('2d');
-    if (!ctx) return set;
+    if (!ctx) return { overflowFieldIds: overSet, fittedFontSizes: fitMap };
 
-    for (const field of fields) {
+    for (const field of currentPageFields) {
       if (field.type !== 'text') continue;
       const resolved = resolveTemplate(field.template, activeRecord, field.suppressBlankLines);
       if (!resolved.trim()) continue;
       const cssFont = getFieldCssFont(field, customFonts);
-      ctx.font = `${cssFont.fontStyle} ${cssFont.fontWeight} ${field.fontSizePt}px ${cssFont.fontFamily}`;
-      const res = checkTextOverflow(field, resolved, (s) => ctx.measureText(s).width);
-      if (res.overflows) set.add(field.id);
+      const measureAtSize = (s: string, sizePt: number) => {
+        ctx.font = `${cssFont.fontStyle} ${cssFont.fontWeight} ${sizePt}px ${cssFont.fontFamily}`;
+        return ctx.measureText(s).width;
+      };
+
+      if (field.fitToBox) {
+        const fit = computeFitFontSize(
+          resolved,
+          mmToPt(field.widthMm),
+          mmToPt(field.heightMm),
+          field.fontSizePt,
+          field.minFontSizePt ?? 4,
+          field.lineHeight,
+          measureAtSize,
+        );
+        fitMap.set(field.id, fit.fontSizePt);
+        if (fit.overflows) overSet.add(field.id);
+      } else {
+        const res = checkTextOverflow(field, resolved, (s) => measureAtSize(s, field.fontSizePt));
+        if (res.overflows) overSet.add(field.id);
+      }
     }
-    return set;
+    return { overflowFieldIds: overSet, fittedFontSizes: fitMap };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [overflowMeasureSignature, activeRecord, customFonts]);
 
@@ -233,8 +271,12 @@ export const StepEditor: React.FC<StepEditorProps> = ({
       fontSizePt: type === 'barcode128' ? 8 : 11,
       lineHeight: 1.2,
       align: 'left',
+      verticalAlign: 'top',
+      fitToBox: false,
+      minFontSizePt: 4,
       suppressBlankLines: true,
       color: { c: 0, m: 0, y: 0, k: 100 },
+      conditionalRules: [],
       qrErrorCorrection: 'M',
       barcodeShowText: true,
     };
@@ -708,6 +750,11 @@ export const StepEditor: React.FC<StepEditorProps> = ({
               {pageMeta.trimBoxMm
                 ? ` · Trim ${pageMeta.trimBoxMm.width.toFixed(1)} × ${pageMeta.trimBoxMm.height.toFixed(1)} mm`
                 : ''}
+              {pageSkipped
+                ? ' · SKIPPED IN EXPORT'
+                : activePageSheet
+                  ? ` · Sheet: ${activePageSheet.name}`
+                  : ''}
               {previewLongest ? ' · LONGEST VALUES CHECK' : ''}
             </span>
           </div>
@@ -773,8 +820,15 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                   activeRecord,
                   field.suppressBlankLines,
                 );
-                const cssColor = cmykToPreviewCss(field.color);
+                const { color: effectiveColor, hidden } = resolveFieldStyle(field, activeRecord);
+                const cssColor = cmykToPreviewCss(effectiveColor);
                 const cssFont = getFieldCssFont(field, customFonts);
+                const effectiveFontSizePt = field.fitToBox
+                  ? (fittedFontSizes.get(field.id) ?? field.fontSizePt)
+                  : field.fontSizePt;
+                const vAlign = field.verticalAlign ?? 'top';
+                const justifyContent =
+                  vAlign === 'middle' ? 'center' : vAlign === 'bottom' ? 'flex-end' : 'flex-start';
 
                 const leftPx = field.xMm * pxPerMm;
                 const topPx = field.yMm * pxPerMm;
@@ -814,52 +868,65 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                     }`}
                   >
                     {/* Field content */}
-                    {field.type === 'text' && (
-                      <div
-                        className="h-full w-full overflow-hidden whitespace-pre-wrap break-words"
-                        style={{
-                          fontFamily: cssFont.fontFamily,
-                          fontWeight: cssFont.fontWeight,
-                          fontStyle: cssFont.fontStyle,
-                          fontSize: `${field.fontSizePt * zoom}px`,
-                          lineHeight: field.lineHeight,
-                          textAlign: field.align,
-                          color: cssColor,
-                        }}
-                      >
-                        {resolved || (
-                          <span className="font-mono text-[10px] text-slate-600">(empty)</span>
-                        )}
+                    {hidden ? (
+                      <div className="flex h-full w-full items-center justify-center bg-slate-200/50 px-1 text-center font-mono text-[10px] font-semibold text-slate-600">
+                        (hidden by rule)
                       </div>
-                    )}
+                    ) : (
+                      <>
+                        {field.type === 'text' && (
+                          <div
+                            className="flex h-full w-full flex-col overflow-hidden"
+                            style={{ justifyContent }}
+                          >
+                            <div
+                              className="w-full whitespace-pre-wrap break-words"
+                              style={{
+                                fontFamily: cssFont.fontFamily,
+                                fontWeight: cssFont.fontWeight,
+                                fontStyle: cssFont.fontStyle,
+                                fontSize: `${effectiveFontSizePt * zoom}px`,
+                                lineHeight: field.lineHeight,
+                                textAlign: field.align,
+                                color: cssColor,
+                              }}
+                            >
+                              {resolved || (
+                                <span className="font-mono text-[10px] text-slate-600">(empty)</span>
+                              )}
+                            </div>
+                          </div>
+                        )}
 
-                    {field.type === 'qrcode' && (
-                      resolved.trim() ? (
-                        <QrPreviewSvg
-                          value={resolved}
-                          color={cssColor}
-                          level={field.qrErrorCorrection ?? 'M'}
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center border border-dashed border-amber-500 bg-amber-50/90 px-1 text-center font-mono text-[10px] font-semibold text-amber-900">
-                          Empty QR
-                        </div>
-                      )
-                    )}
+                        {field.type === 'qrcode' && (
+                          resolved.trim() ? (
+                            <QrPreviewSvg
+                              value={resolved}
+                              color={cssColor}
+                              level={field.qrErrorCorrection ?? 'M'}
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center border border-dashed border-amber-500 bg-amber-50/90 px-1 text-center font-mono text-[10px] font-semibold text-amber-900">
+                              Empty QR
+                            </div>
+                          )
+                        )}
 
-                    {field.type === 'barcode128' && (
-                      resolved.trim() ? (
-                        <Barcode128PreviewSvg
-                          value={resolved}
-                          color={cssColor}
-                          showText={field.barcodeShowText !== false}
-                          fontSizePx={Math.max(7, (field.fontSizePt || 8) * zoom)}
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center border border-dashed border-amber-500 bg-amber-50/90 px-1 text-center font-mono text-[10px] font-semibold text-amber-900">
-                          Empty barcode
-                        </div>
-                      )
+                        {field.type === 'barcode128' && (
+                          resolved.trim() ? (
+                            <Barcode128PreviewSvg
+                              value={resolved}
+                              color={cssColor}
+                              showText={field.barcodeShowText !== false}
+                              fontSizePx={Math.max(7, (field.fontSizePt || 8) * zoom)}
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center border border-dashed border-amber-500 bg-amber-50/90 px-1 text-center font-mono text-[10px] font-semibold text-amber-900">
+                              Empty barcode
+                            </div>
+                          )
+                        )}
+                      </>
                     )}
 
                     {/* Overflow badge */}
@@ -926,6 +993,8 @@ export const StepEditor: React.FC<StepEditorProps> = ({
           placeholders={placeholders}
           missingPlaceholders={missingPlaceholders}
           overflowFieldIds={overflowFieldIds}
+          fittedFontSizes={fittedFontSizes}
+          activeRecord={activeRecord}
           customFonts={customFonts}
           onSelectField={setSelectedFieldId}
           onUpdateField={updateField}

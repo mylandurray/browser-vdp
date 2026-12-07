@@ -1,21 +1,13 @@
 import * as XLSX from 'xlsx';
-import type { NumberingRule, SpreadsheetData } from '../types/vdp';
+import {
+  PAGE_SHEET_SKIP,
+  type NumberingRule,
+  type PageSheetAssignments,
+  type SpreadsheetData,
+  type SpreadsheetSheet,
+} from '../types/vdp';
 
-/**
- * Parse a .csv, .xlsx, or .xls file using SheetJS (runs 100% client-side).
- */
-export async function parseSpreadsheetFile(file: File): Promise<SpreadsheetData> {
-  const buffer = await file.arrayBuffer();
-  return parseSpreadsheetBuffer(buffer, file.name);
-}
-
-export function parseSpreadsheetBuffer(buffer: ArrayBuffer, fileName: string): SpreadsheetData {
-  const workbook = XLSX.read(buffer, { type: 'array', raw: false, codepage: 65001 });
-  const firstSheetName = workbook.SheetNames[0];
-  if (!firstSheetName) {
-    return { fileName, columns: [], rows: [] };
-  }
-  const sheet = workbook.Sheets[firstSheetName];
+function parseWorksheet(sheet: XLSX.WorkSheet, name: string): SpreadsheetSheet {
   const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
     header: 1,
     defval: '',
@@ -23,7 +15,7 @@ export function parseSpreadsheetBuffer(buffer: ArrayBuffer, fileName: string): S
   });
 
   if (rawRows.length === 0) {
-    return { fileName, columns: [], rows: [] };
+    return { name, columns: [], rows: [] };
   }
 
   const headerRow = (rawRows[0] ?? []).map((cell, idx) => {
@@ -54,7 +46,165 @@ export function parseSpreadsheetBuffer(buffer: ArrayBuffer, fileName: string): S
     }
   }
 
-  return { fileName, columns, rows };
+  return { name, columns, rows };
+}
+
+/**
+ * Parse a .csv, .xlsx, or .xls file using SheetJS (runs 100% client-side).
+ * Parses all sheets in multi-sheet workbooks.
+ */
+export async function parseSpreadsheetFile(file: File): Promise<SpreadsheetData> {
+  const buffer = await file.arrayBuffer();
+  return parseSpreadsheetBuffer(buffer, file.name);
+}
+
+export function parseSpreadsheetBuffer(buffer: ArrayBuffer, fileName: string): SpreadsheetData {
+  const workbook = XLSX.read(buffer, { type: 'array', raw: false, codepage: 65001 });
+  const sheets: SpreadsheetSheet[] = workbook.SheetNames.map((sheetName) =>
+    parseWorksheet(workbook.Sheets[sheetName], sheetName),
+  );
+
+  if (sheets.length === 0) {
+    return { fileName, sheets: [], activeSheetName: '', columns: [], rows: [] };
+  }
+
+  const primary = sheets.find((s) => s.rows.length > 0) ?? sheets[0];
+  return {
+    fileName,
+    sheets,
+    activeSheetName: primary.name,
+    columns: primary.columns,
+    rows: primary.rows,
+  };
+}
+
+export function setActiveSpreadsheetSheet(
+  spreadsheet: SpreadsheetData,
+  sheetName: string,
+): SpreadsheetData {
+  const found = spreadsheet.sheets.find((s) => s.name === sheetName);
+  if (!found) return spreadsheet;
+  return {
+    ...spreadsheet,
+    activeSheetName: found.name,
+    columns: found.columns,
+    rows: found.rows,
+  };
+}
+
+export function getSheetByName(
+  spreadsheet: SpreadsheetData | null,
+  sheetName?: string | null,
+): SpreadsheetSheet | null {
+  if (!spreadsheet || spreadsheet.sheets.length === 0) return null;
+  if (sheetName) {
+    const exact = spreadsheet.sheets.find((s) => s.name === sheetName);
+    if (exact) return exact;
+  }
+  return (
+    spreadsheet.sheets.find((s) => s.name === spreadsheet.activeSheetName) ??
+    spreadsheet.sheets[0] ??
+    null
+  );
+}
+
+export function getAssignedSheetForPage(
+  spreadsheet: SpreadsheetData | null,
+  pageIndex: number,
+  pageSheetAssignments?: PageSheetAssignments,
+): { sheet: SpreadsheetSheet | null; skipped: boolean } {
+  const assigned = pageSheetAssignments?.[pageIndex];
+  if (assigned === PAGE_SHEET_SKIP) {
+    return { sheet: null, skipped: true };
+  }
+  if (!spreadsheet) {
+    return { sheet: null, skipped: false };
+  }
+  return {
+    sheet: getSheetByName(spreadsheet, assigned ?? spreadsheet.activeSheetName),
+    skipped: false,
+  };
+}
+
+export function autoMapPagesToSheets(
+  pageCount: number,
+  spreadsheet: SpreadsheetData | null,
+): PageSheetAssignments {
+  const map: PageSheetAssignments = {};
+  if (!spreadsheet || spreadsheet.sheets.length === 0 || pageCount <= 0) return map;
+  for (let i = 0; i < pageCount; i++) {
+    const sheet = spreadsheet.sheets[Math.min(i, spreadsheet.sheets.length - 1)];
+    map[i] = sheet.name;
+  }
+  return map;
+}
+
+export interface SheetExportGroup {
+  sheetName: string | null;
+  sheet: SpreadsheetSheet | null;
+  pageIndices: number[];
+  recordCount: number;
+}
+
+/**
+ * Group PDF pages by their assigned spreadsheet sheet (preserving page order).
+ * - When all pages share one sheet (or no per-page assignments are set), returns a
+ *   single group containing all pages so multi-page duplex documents stay paired.
+ * - When Page 1 is assigned to Sheet 1 and Page 2 to Sheet 2, returns two groups:
+ *   Sheet 1's records render on Page 1, then Sheet 2's records render on Page 2.
+ */
+export function buildSheetExportGroups(
+  pageCount: number,
+  spreadsheet: SpreadsheetData | null,
+  numberingRules: NumberingRule[],
+  pageSheetAssignments?: PageSheetAssignments,
+): SheetExportGroup[] {
+  const numberingCount =
+    numberingRules.length > 0
+      ? Math.max(...numberingRules.map((r) => Math.max(0, Math.floor(r.count))))
+      : 0;
+
+  if (!spreadsheet || spreadsheet.sheets.length === 0) {
+    const pageIndices: number[] = [];
+    for (let p = 0; p < pageCount; p++) {
+      if (pageSheetAssignments?.[p] !== PAGE_SHEET_SKIP) {
+        pageIndices.push(p);
+      }
+    }
+    if (pageIndices.length === 0) return [];
+    return [
+      {
+        sheetName: null,
+        sheet: null,
+        pageIndices,
+        recordCount: numberingCount,
+      },
+    ];
+  }
+
+  const groupsByKey = new Map<string, SheetExportGroup>();
+  const orderedGroups: SheetExportGroup[] = [];
+
+  for (let p = 0; p < pageCount; p++) {
+    const { sheet, skipped } = getAssignedSheetForPage(spreadsheet, p, pageSheetAssignments);
+    if (skipped || !sheet) continue;
+
+    let group = groupsByKey.get(sheet.name);
+    if (!group) {
+      const recordCount = sheet.rows.length > 0 ? sheet.rows.length : numberingCount;
+      group = {
+        sheetName: sheet.name,
+        sheet,
+        pageIndices: [],
+        recordCount,
+      };
+      groupsByKey.set(sheet.name, group);
+      orderedGroups.push(group);
+    }
+    group.pageIndices.push(p);
+  }
+
+  return orderedGroups;
 }
 
 /**
@@ -70,16 +220,41 @@ export function formatSequentialValue(rule: NumberingRule, recordIndex: number):
 
 /**
  * Total number of records produced by the current data sources.
- * - If a spreadsheet is loaded, its row count governs the record count (numbering rules
- *   extend along all spreadsheet rows).
- * - If no spreadsheet is loaded, the maximum `count` across numbering rules governs it.
+ * When multi-page sheet assignments map different pages to different sheets,
+ * sums the record counts across all active sheet groups.
  */
 export function getTotalRecordCount(
   spreadsheet: SpreadsheetData | null,
   numberingRules: NumberingRule[],
+  pageCount?: number,
+  pageSheetAssignments?: PageSheetAssignments,
 ): number {
+  if (
+    pageCount &&
+    pageCount > 0 &&
+    spreadsheet &&
+    pageSheetAssignments &&
+    Object.keys(pageSheetAssignments).length > 0
+  ) {
+    const groups = buildSheetExportGroups(pageCount, spreadsheet, numberingRules, pageSheetAssignments);
+    return groups.reduce((sum, g) => sum + g.recordCount, 0);
+  }
+
   if (spreadsheet && spreadsheet.rows.length > 0) {
     return spreadsheet.rows.length;
+  }
+  if (numberingRules.length > 0) {
+    return Math.max(...numberingRules.map((r) => Math.max(0, Math.floor(r.count))));
+  }
+  return 0;
+}
+
+export function getRecordCountForSheet(
+  sheet: SpreadsheetSheet | null,
+  numberingRules: NumberingRule[],
+): number {
+  if (sheet && sheet.rows.length > 0) {
+    return sheet.rows.length;
   }
   if (numberingRules.length > 0) {
     return Math.max(...numberingRules.map((r) => Math.max(0, Math.floor(r.count))));
@@ -94,10 +269,12 @@ export function getRecordAtIndex(
   index: number,
   spreadsheet: SpreadsheetData | null,
   numberingRules: NumberingRule[],
+  sheetOverride?: SpreadsheetSheet | null,
 ): Record<string, string> {
   const record: Record<string, string> = {};
-  if (spreadsheet && spreadsheet.rows[index]) {
-    Object.assign(record, spreadsheet.rows[index]);
+  const targetRows = sheetOverride ? sheetOverride.rows : spreadsheet?.rows;
+  if (targetRows && targetRows[index]) {
+    Object.assign(record, targetRows[index]);
   }
   for (const rule of numberingRules) {
     if (rule.key.trim()) {
@@ -113,11 +290,13 @@ export function getRecordAtIndex(
 export function getAvailablePlaceholders(
   spreadsheet: SpreadsheetData | null,
   numberingRules: NumberingRule[],
+  sheetOverride?: SpreadsheetSheet | null,
 ): { key: string; source: 'spreadsheet' | 'numbering' }[] {
   const list: { key: string; source: 'spreadsheet' | 'numbering' }[] = [];
   const seen = new Set<string>();
-  if (spreadsheet) {
-    for (const col of spreadsheet.columns) {
+  const cols = sheetOverride ? sheetOverride.columns : spreadsheet?.columns;
+  if (cols) {
+    for (const col of cols) {
       if (!seen.has(col)) {
         seen.add(col);
         list.push({ key: col, source: 'spreadsheet' });
@@ -142,14 +321,16 @@ export function getAvailablePlaceholders(
 export function buildLongestValuesRecord(
   spreadsheet: SpreadsheetData | null,
   numberingRules: NumberingRule[],
+  sheetOverride?: SpreadsheetSheet | null,
 ): Record<string, string> {
   const longest: Record<string, string> = {};
-  const total = getTotalRecordCount(spreadsheet, numberingRules);
+  const targetSheet = sheetOverride ?? (spreadsheet ? getSheetByName(spreadsheet) : null);
+  const total = getRecordCountForSheet(targetSheet, numberingRules);
 
-  if (spreadsheet) {
-    for (const col of spreadsheet.columns) {
+  if (targetSheet) {
+    for (const col of targetSheet.columns) {
       let best = '';
-      for (const row of spreadsheet.rows) {
+      for (const row of targetSheet.rows) {
         const val = row[col] ?? '';
         if (val.length > best.length) best = val;
       }

@@ -7,8 +7,16 @@ import {
   ArrowRight,
   ArrowLeft,
   X,
+  Link2,
+  Wand2,
 } from 'lucide-react';
-import type { NumberingRule, SpreadsheetData } from '../types/vdp';
+import {
+  PAGE_SHEET_SKIP,
+  type LoadedPdf,
+  type NumberingRule,
+  type PageSheetAssignments,
+  type SpreadsheetData,
+} from '../types/vdp';
 import {
   createDefaultNumberingRule,
   formatSequentialValue,
@@ -16,10 +24,15 @@ import {
 } from '../lib/dataSources';
 
 interface StepDataSourcesProps {
+  basePdf: LoadedPdf | null;
   spreadsheet: SpreadsheetData | null;
   numberingRules: NumberingRule[];
+  pageSheetAssignments: PageSheetAssignments;
   onUploadSpreadsheet: (file: File) => void;
   onClearSpreadsheet: () => void;
+  onSelectActiveSheet: (sheetName: string) => void;
+  onChangePageSheetAssignments: (assignments: PageSheetAssignments) => void;
+  onAutoMapPagesToSheets: () => void;
   onLoadSampleSpreadsheet: () => void;
   onChangeNumberingRules: (rules: NumberingRule[]) => void;
   onBack: () => void;
@@ -28,10 +41,15 @@ interface StepDataSourcesProps {
 }
 
 export const StepDataSources: React.FC<StepDataSourcesProps> = ({
+  basePdf,
   spreadsheet,
   numberingRules,
+  pageSheetAssignments,
   onUploadSpreadsheet,
   onClearSpreadsheet,
+  onSelectActiveSheet,
+  onChangePageSheetAssignments,
+  onAutoMapPagesToSheets,
   onLoadSampleSpreadsheet,
   onChangeNumberingRules,
   onBack,
@@ -41,7 +59,12 @@ export const StepDataSources: React.FC<StepDataSourcesProps> = ({
   const fileRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
 
-  const totalRecords = getTotalRecordCount(spreadsheet, numberingRules);
+  const totalRecords = getTotalRecordCount(
+    spreadsheet,
+    numberingRules,
+    basePdf?.pageCount,
+    pageSheetAssignments,
+  );
 
   const handleAddRule = () => {
     onChangeNumberingRules([...numberingRules, createDefaultNumberingRule(numberingRules.length)]);
@@ -57,6 +80,11 @@ export const StepDataSources: React.FC<StepDataSourcesProps> = ({
     onChangeNumberingRules(numberingRules.filter((r) => r.id !== id));
   };
 
+  const hasMultipleSheets = Boolean(spreadsheet && spreadsheet.sheets.length > 1);
+  const showPageMapping = Boolean(
+    basePdf && spreadsheet && (basePdf.pageCount > 1 || spreadsheet.sheets.length > 1),
+  );
+
   return (
     <div className="mx-auto max-w-6xl px-4 py-8">
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border)] pb-4">
@@ -65,7 +93,7 @@ export const StepDataSources: React.FC<StepDataSourcesProps> = ({
             Data sources & sequential numbering
           </h1>
           <p className="mt-1 text-sm text-[var(--text-muted)]">
-            Import a spreadsheet (.csv, .xlsx, .xls), configure standalone counters, or combine both.
+            Import a spreadsheet (.csv, .xlsx, .xls — including multi-sheet workbooks), map sheets to PDF pages, or add counters.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -95,9 +123,14 @@ export const StepDataSources: React.FC<StepDataSourcesProps> = ({
           <span className="rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 font-mono text-sm font-bold tabular-nums text-[var(--accent-text)]">
             {totalRecords.toLocaleString()}
           </span>
+          {spreadsheet && spreadsheet.sheets.length > 1 && (
+            <span className="text-[var(--text-muted)]">
+              {spreadsheet.sheets.length} sheets loaded
+            </span>
+          )}
           {spreadsheet && numberingRules.length > 0 && (
             <span className="text-[var(--text-muted)]">
-              Spreadsheet rows + {numberingRules.length} sequential counter{numberingRules.length > 1 ? 's' : ''}
+              + {numberingRules.length} sequential counter{numberingRules.length > 1 ? 's' : ''}
             </span>
           )}
         </div>
@@ -115,6 +148,83 @@ export const StepDataSources: React.FC<StepDataSourcesProps> = ({
         >
           {error}
         </div>
+      )}
+
+      {/* Multi-page PDF <-> Multi-sheet Assignment Panel */}
+      {showPageMapping && basePdf && spreadsheet && (
+        <section className="mb-6 rounded-lg border border-[var(--accent-border)] bg-[var(--surface)] p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Link2 className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+              <h2 className="text-sm font-semibold text-[var(--text)]">
+                PDF page → spreadsheet sheet assignment
+              </h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {spreadsheet.sheets.length > 1 && (
+                <button
+                  type="button"
+                  onClick={onAutoMapPagesToSheets}
+                  className="flex min-h-7 items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-semibold text-[var(--accent-text)] transition-colors hover:opacity-90"
+                >
+                  <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Auto-map 1:1 (P1 → Sheet 1…)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onChangePageSheetAssignments({})}
+                className="min-h-7 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-subtle)]"
+              >
+                All pages use active sheet
+              </button>
+            </div>
+          </div>
+
+          <p className="mb-3 text-xs text-[var(--text-muted)]">
+            Assign each PDF page to a specific sheet. Pages assigned to the same sheet stay paired per record (e.g. front & back); pages assigned to different sheets each generate their own records from their assigned sheet.
+          </p>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {basePdf.pages.map((p) => {
+              const currentVal = pageSheetAssignments[p.pageIndex] ?? spreadsheet.activeSheetName;
+              return (
+                <label
+                  key={p.pageIndex}
+                  className="flex items-center justify-between gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[var(--text)]">Page {p.pageIndex + 1}</div>
+                    <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
+                      {p.visualWidthMm.toFixed(0)}×{p.visualHeightMm.toFixed(0)} mm
+                      {p.sourceFileName && p.sourceFileName !== basePdf.fileName
+                        ? ` · ${p.sourceFileName}`
+                        : ''}
+                    </div>
+                  </div>
+                  <select
+                    aria-label={`Sheet for PDF Page ${p.pageIndex + 1}`}
+                    value={currentVal}
+                    onChange={(e) =>
+                      onChangePageSheetAssignments({
+                        ...pageSheetAssignments,
+                        [p.pageIndex]: e.target.value,
+                      })
+                    }
+                    className="min-h-7 max-w-[170px] rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs font-medium text-[var(--text)]"
+                  >
+                    {spreadsheet.sheets.map((sh) => (
+                      <option key={sh.name} value={sh.name}>
+                        {sh.name} ({sh.rows.length})
+                      </option>
+                    ))}
+                    <option value={PAGE_SHEET_SKIP}>Skip page (do not export)</option>
+                  </select>
+                </label>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -188,7 +298,7 @@ export const StepDataSources: React.FC<StepDataSourcesProps> = ({
                     Drop .csv, .xlsx, or .xls file here, or click to browse
                   </span>
                   <span className="mt-1 text-xs text-[var(--text-muted)]">
-                    First row defines column names for {'{{Placeholder}}'} merge fields
+                    Multi-sheet Excel workbooks supported — first row defines {'{{Placeholder}}'} columns
                   </span>
                 </button>
               </>
@@ -198,8 +308,35 @@ export const StepDataSources: React.FC<StepDataSourcesProps> = ({
                   <span className="font-semibold text-[var(--text)]">{spreadsheet.fileName}</span>
                   <span className="font-mono text-xs font-semibold tabular-nums text-[var(--success)]">
                     {spreadsheet.rows.length.toLocaleString()} rows · {spreadsheet.columns.length} columns
+                    {hasMultipleSheets ? ` · ${spreadsheet.sheets.length} sheets` : ''}
                   </span>
                 </div>
+
+                {/* Sheet selector tabs */}
+                {hasMultipleSheets && (
+                  <div className="mb-3 flex flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] pb-2.5">
+                    <span className="mr-1 text-xs font-medium text-[var(--text-muted)]">Sheet:</span>
+                    {spreadsheet.sheets.map((sh) => {
+                      const active = sh.name === spreadsheet.activeSheetName;
+                      return (
+                        <button
+                          key={sh.name}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => onSelectActiveSheet(sh.name)}
+                          className={`min-h-7 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                            active
+                              ? 'bg-[var(--accent)] text-white'
+                              : 'border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
+                          }`}
+                        >
+                          {sh.name}{' '}
+                          <span className="font-mono opacity-80">({sh.rows.length})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {/* Column chips */}
                 <div className="mb-3 flex flex-wrap gap-1.5">
@@ -214,44 +351,52 @@ export const StepDataSources: React.FC<StepDataSourcesProps> = ({
                 </div>
 
                 {/* Preview Table */}
-                <div className="max-h-80 overflow-auto rounded-md border border-[var(--border)]">
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead className="sticky top-0 bg-[var(--surface-subtle)] text-xs font-semibold text-[var(--text-secondary)]">
-                      <tr>
-                        <th className="border-b border-[var(--border)] px-2.5 py-1.5 font-mono text-[var(--text-muted)]">
-                          #
-                        </th>
-                        {spreadsheet.columns.map((col) => (
-                          <th key={col} className="whitespace-nowrap border-b border-[var(--border)] px-2.5 py-1.5">
-                            {col}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--border-subtle)]">
-                      {spreadsheet.rows.slice(0, 50).map((row, idx) => (
-                        <tr key={idx} className="hover:bg-[var(--surface-subtle)]">
-                          <td className="px-2.5 py-1.5 font-mono tabular-nums text-[var(--text-muted)]">
-                            {idx + 1}
-                          </td>
-                          {spreadsheet.columns.map((col) => (
-                            <td
-                              key={col}
-                              title={row[col] || undefined}
-                              className="max-w-[180px] truncate px-2.5 py-1.5 text-[var(--text)]"
-                            >
-                              {row[col] || <span className="text-[var(--text-muted)]">—</span>}
-                            </td>
+                {spreadsheet.rows.length === 0 ? (
+                  <div className="rounded-md border border-dashed border-[var(--border)] bg-[var(--surface-subtle)] p-6 text-center text-xs text-[var(--text-muted)]">
+                    Sheet "{spreadsheet.activeSheetName}" has no data rows.
+                  </div>
+                ) : (
+                  <>
+                    <div className="max-h-80 overflow-auto rounded-md border border-[var(--border)]">
+                      <table className="w-full border-collapse text-left text-xs">
+                        <thead className="sticky top-0 bg-[var(--surface-subtle)] text-xs font-semibold text-[var(--text-secondary)]">
+                          <tr>
+                            <th className="border-b border-[var(--border)] px-2.5 py-1.5 font-mono text-[var(--text-muted)]">
+                              #
+                            </th>
+                            {spreadsheet.columns.map((col) => (
+                              <th key={col} className="whitespace-nowrap border-b border-[var(--border)] px-2.5 py-1.5">
+                                {col}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border-subtle)]">
+                          {spreadsheet.rows.slice(0, 50).map((row, idx) => (
+                            <tr key={idx} className="hover:bg-[var(--surface-subtle)]">
+                              <td className="px-2.5 py-1.5 font-mono tabular-nums text-[var(--text-muted)]">
+                                {idx + 1}
+                              </td>
+                              {spreadsheet.columns.map((col) => (
+                                <td
+                                  key={col}
+                                  title={row[col] || undefined}
+                                  className="max-w-[180px] truncate px-2.5 py-1.5 text-[var(--text)]"
+                                >
+                                  {row[col] || <span className="text-[var(--text-muted)]">—</span>}
+                                </td>
+                              ))}
+                            </tr>
                           ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                {spreadsheet.rows.length > 50 && (
-                  <p className="mt-1.5 text-right font-mono text-xs tabular-nums text-[var(--text-muted)]">
-                    Showing first 50 of {spreadsheet.rows.length.toLocaleString()} rows
-                  </p>
+                        </tbody>
+                      </table>
+                    </div>
+                    {spreadsheet.rows.length > 50 && (
+                      <p className="mt-1.5 text-right font-mono text-xs tabular-nums text-[var(--text-muted)]">
+                        Showing first 50 of {spreadsheet.rows.length.toLocaleString()} rows
+                      </p>
+                    )}
+                  </>
                 )}
               </div>
             )}

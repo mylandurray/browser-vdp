@@ -16,6 +16,7 @@ export type PageRotation = 0 | 90 | 180 | 270;
 
 export interface PdfPageMeta {
   pageIndex: number;
+  sourceFileName?: string;
   rotation: PageRotation;
   mediaBox: PdfBox;
   cropBox: PdfBox;
@@ -86,6 +87,28 @@ export interface CustomFontAsset {
 
 export type FieldType = 'text' | 'qrcode' | 'barcode128';
 export type TextAlign = 'left' | 'center' | 'right';
+export type VerticalAlign = 'top' | 'middle' | 'bottom';
+
+export type ConditionalOperator =
+  | 'equals'
+  | 'not_equals'
+  | 'contains'
+  | 'starts_with'
+  | 'ends_with'
+  | 'is_empty'
+  | 'is_not_empty'
+  | 'greater_than'
+  | 'less_than';
+
+export interface ConditionalRule {
+  id: string;
+  column: string;
+  operator: ConditionalOperator;
+  value: string;
+  caseInsensitive?: boolean;
+  color?: CmykColor;
+  hideField?: boolean;
+}
 
 export interface VdpField {
   id: string;
@@ -103,8 +126,14 @@ export interface VdpField {
   fontSizePt: number;
   lineHeight: number;
   align: TextAlign;
+  verticalAlign?: VerticalAlign;
+  /** Auto-shrink font size so text never overflows the field box */
+  fitToBox?: boolean;
+  /** Minimum font size in pt when fitToBox is enabled (default 4) */
+  minFontSizePt?: number;
   suppressBlankLines: boolean;
   color: CmykColor;
+  conditionalRules?: ConditionalRule[];
   qrErrorCorrection?: 'L' | 'M' | 'Q' | 'H';
   barcodeShowText?: boolean;
 }
@@ -120,39 +149,56 @@ export interface NumberingRule {
   suffix: string;
 }
 
-export interface SpreadsheetData {
-  fileName: string;
+export interface SpreadsheetSheet {
+  name: string;
   columns: string[];
   rows: Record<string, string>[];
 }
 
-export type SheetPresetKey = 'SRA3' | 'A3' | 'A4' | 'custom';
-
-export const SHEET_PRESETS: Record<Exclude<SheetPresetKey, 'custom'>, { label: string; widthMm: number; heightMm: number }> = {
-  SRA3: { label: 'SRA3 (450 × 320 mm)', widthMm: 450, heightMm: 320 },
-  A3: { label: 'A3 (420 × 297 mm)', widthMm: 420, heightMm: 297 },
-  A4: { label: 'A4 (297 × 210 mm)', widthMm: 297, heightMm: 210 },
-};
-
-export interface ImpositionSettings {
-  mode: 'single-up' | 'n-up';
-  sheetPreset: SheetPresetKey;
-  sheetWidthMm: number;
-  sheetHeightMm: number;
-  autoFit: boolean;
-  columns: number;
-  rows: number;
-  gutterXMm: number;
-  gutterYMm: number;
-  marginMm: number;
-  cropMarks: boolean;
-  cropMarkLengthMm: number;
-  cropMarkOffsetMm: number;
-  cutAndStack: boolean;
+export interface SpreadsheetData {
+  fileName: string;
+  sheets: SpreadsheetSheet[];
+  activeSheetName: string;
+  /** Columns of the active sheet */
+  columns: string[];
+  /** Rows of the active sheet */
+  rows: Record<string, string>[];
 }
 
+/**
+ * Maps 0-based PDF pageIndex -> spreadsheet sheet name.
+ * Special value '__skip__' excludes a page from export.
+ * Omitted/undefined falls back to the spreadsheet's activeSheetName.
+ */
+export type PageSheetAssignments = Record<number, string>;
+
+export const PAGE_SHEET_SKIP = '__skip__';
+
+export interface BleedOptions {
+  bleedMm: number;
+  mode: 'mirror' | 'stretch';
+  sliverMm: number;
+  marks: boolean;
+  markOffsetMm: number;
+  markLenMm: number;
+  markWeightPt: number;
+  keepBleed: boolean;
+  trimWMm?: number;
+  trimHMm?: number;
+}
+
+export const DEFAULT_BLEED_OPTIONS: BleedOptions = {
+  bleedMm: 3,
+  mode: 'mirror',
+  sliverMm: 0.5,
+  marks: false,
+  markOffsetMm: 3,
+  markLenMm: 5,
+  markWeightPt: 0.25,
+  keepBleed: true,
+};
+
 export interface ExportSettings {
-  imposition: ImpositionSettings;
   /** 0 = single PDF file; > 0 = split into chunks of N records */
   chunkSize: number;
   fileNamePrefix: string;
@@ -167,6 +213,7 @@ export interface VdpPreset {
   fields: VdpField[];
   numberingRules: NumberingRule[];
   exportSettings: ExportSettings;
+  pageSheetAssignments?: PageSheetAssignments;
 }
 
 export type WorkflowStep = 1 | 2 | 3 | 4;
@@ -174,22 +221,6 @@ export type WorkflowStep = 1 | 2 | 3 | 4;
 export const DEFAULT_CMYK_BLACK: CmykColor = { c: 0, m: 0, y: 0, k: 100 };
 
 export const DEFAULT_EXPORT_SETTINGS: ExportSettings = {
-  imposition: {
-    mode: 'single-up',
-    sheetPreset: 'SRA3',
-    sheetWidthMm: 450,
-    sheetHeightMm: 320,
-    autoFit: true,
-    columns: 2,
-    rows: 2,
-    gutterXMm: 4,
-    gutterYMm: 4,
-    marginMm: 10,
-    cropMarks: true,
-    cropMarkLengthMm: 5,
-    cropMarkOffsetMm: 2,
-    cutAndStack: true,
-  },
   chunkSize: 0,
   fileNamePrefix: 'vdp-output',
 };

@@ -5,19 +5,28 @@ import {
   AlignLeft,
   AlignCenter,
   AlignRight,
+  AlignVerticalJustifyStart,
+  AlignVerticalJustifyCenter,
+  AlignVerticalJustifyEnd,
   Upload,
   AlertTriangle,
   Type,
   QrCode,
   Barcode,
+  Plus,
+  Sparkles,
 } from 'lucide-react';
 import {
   STANDARD_FONTS,
   type CmykColor,
+  type ConditionalOperator,
+  type ConditionalRule,
   type CustomFontAsset,
   type VdpField,
+  type VerticalAlign,
 } from '../types/vdp';
 import { cmykToPreviewCss, roundMm } from '../lib/coordinates';
+import { evaluateConditionalRule } from '../lib/templateEngine';
 
 interface FieldInspectorProps {
   fields: VdpField[];
@@ -27,6 +36,8 @@ interface FieldInspectorProps {
   placeholders: { key: string; source: 'spreadsheet' | 'numbering' }[];
   missingPlaceholders: { fieldId: string; fieldName: string; missingKeys: string[] }[];
   overflowFieldIds: Set<string>;
+  fittedFontSizes: Map<string, number>;
+  activeRecord: Record<string, string>;
   customFonts: CustomFontAsset[];
   onSelectField: (id: string | null) => void;
   onUpdateField: (id: string, patch: Partial<VdpField>) => void;
@@ -44,6 +55,18 @@ const CMYK_SWATCHES: { label: string; color: CmykColor }[] = [
   { label: 'White', color: { c: 0, m: 0, y: 0, k: 0 } },
 ];
 
+const OPERATOR_LABELS: { value: ConditionalOperator; label: string; needsValue: boolean }[] = [
+  { value: 'equals', label: 'equals', needsValue: true },
+  { value: 'not_equals', label: 'does not equal', needsValue: true },
+  { value: 'contains', label: 'contains', needsValue: true },
+  { value: 'starts_with', label: 'starts with', needsValue: true },
+  { value: 'ends_with', label: 'ends with', needsValue: true },
+  { value: 'is_empty', label: 'is empty', needsValue: false },
+  { value: 'is_not_empty', label: 'is not empty', needsValue: false },
+  { value: 'greater_than', label: '> (number)', needsValue: true },
+  { value: 'less_than', label: '< (number)', needsValue: true },
+];
+
 export const FieldInspector: React.FC<FieldInspectorProps> = ({
   fields,
   selectedFieldId,
@@ -52,6 +75,8 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
   placeholders,
   missingPlaceholders,
   overflowFieldIds,
+  fittedFontSizes,
+  activeRecord,
   customFonts,
   onSelectField,
   onUpdateField,
@@ -83,10 +108,45 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
     }
   };
 
+  const addConditionalRule = () => {
+    if (!selected) return;
+    const defaultCol = placeholders[0]?.key ?? '';
+    const newRule: ConditionalRule = {
+      id: crypto.randomUUID(),
+      column: defaultCol,
+      operator: 'equals',
+      value: '',
+      caseInsensitive: true,
+      color: { c: 0, m: 100, y: 100, k: 0 },
+      hideField: false,
+    };
+    onUpdateField(selected.id, {
+      conditionalRules: [...(selected.conditionalRules ?? []), newRule],
+    });
+  };
+
+  const updateConditionalRule = (ruleId: string, patch: Partial<ConditionalRule>) => {
+    if (!selected) return;
+    onUpdateField(selected.id, {
+      conditionalRules: (selected.conditionalRules ?? []).map((r) =>
+        r.id === ruleId ? { ...r, ...patch } : r,
+      ),
+    });
+  };
+
+  const removeConditionalRule = (ruleId: string) => {
+    if (!selected) return;
+    onUpdateField(selected.id, {
+      conditionalRules: (selected.conditionalRules ?? []).filter((r) => r.id !== ruleId),
+    });
+  };
+
+  const fittedPt = selected ? fittedFontSizes.get(selected.id) : undefined;
+
   return (
     <aside
       aria-label="Field inspector"
-      className="flex w-full flex-col border-t border-[var(--border)] bg-[var(--surface)] lg:h-full lg:w-80 lg:shrink-0 lg:border-t-0 lg:border-l"
+      className="flex w-full flex-col border-t border-[var(--border)] bg-[var(--surface)] lg:h-full lg:w-84 lg:shrink-0 lg:border-t-0 lg:border-l"
     >
       {/* Missing column warning banner */}
       {missingPlaceholders.length > 0 && (
@@ -190,7 +250,7 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
       <div className="flex-1 overflow-y-auto p-3.5">
         {!selected ? (
           <div className="py-8 text-center text-xs text-[var(--text-muted)]">
-            Select a field on the canvas or list to edit its template, geometry (mm), typography, and CMYK ink.
+            Select a field on the canvas or list to edit its template, geometry (mm), typography, conditional rules, and CMYK ink.
           </div>
         ) : (
           <div className="space-y-4">
@@ -418,9 +478,11 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
                   </optgroup>
                 </select>
 
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   <label className="block">
-                    <span className="text-xs text-[var(--text-muted)]">Size (pt)</span>
+                    <span className="text-xs text-[var(--text-muted)]">
+                      {selected.fitToBox ? 'Max size (pt)' : 'Size (pt)'}
+                    </span>
                     <input
                       type="number"
                       min={4}
@@ -436,7 +498,7 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
                     />
                   </label>
                   <label className="block">
-                    <span className="text-xs text-[var(--text-muted)]">Line h.</span>
+                    <span className="text-xs text-[var(--text-muted)]">Line height</span>
                     <input
                       type="number"
                       min={0.8}
@@ -451,11 +513,15 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
                       className="mt-0.5 min-h-7 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
                     />
                   </label>
+                </div>
+
+                {/* Horizontal & Vertical Alignment */}
+                <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <span className="text-xs text-[var(--text-muted)]">Align</span>
+                    <span className="text-xs text-[var(--text-muted)]">Horizontal align</span>
                     <div
                       role="group"
-                      aria-label="Text alignment"
+                      aria-label="Horizontal text alignment"
                       className="mt-0.5 flex overflow-hidden rounded-md border border-[var(--border)]"
                     >
                       {(['left', 'center', 'right'] as const).map((a) => {
@@ -481,6 +547,87 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
                       })}
                     </div>
                   </div>
+
+                  <div>
+                    <span className="text-xs text-[var(--text-muted)]">Vertical align</span>
+                    <div
+                      role="group"
+                      aria-label="Vertical text alignment"
+                      className="mt-0.5 flex overflow-hidden rounded-md border border-[var(--border)]"
+                    >
+                      {(['top', 'middle', 'bottom'] as VerticalAlign[]).map((va) => {
+                        const Icon =
+                          va === 'top'
+                            ? AlignVerticalJustifyStart
+                            : va === 'middle'
+                              ? AlignVerticalJustifyCenter
+                              : AlignVerticalJustifyEnd;
+                        const label =
+                          va === 'top' ? 'Align top' : va === 'middle' ? 'Align middle' : 'Align bottom';
+                        const isActive = (selected.verticalAlign ?? 'top') === va;
+                        return (
+                          <button
+                            key={va}
+                            type="button"
+                            aria-label={label}
+                            title={label}
+                            aria-pressed={isActive}
+                            onClick={() => onUpdateField(selected.id, { verticalAlign: va })}
+                            className={`flex min-h-7 flex-1 items-center justify-center transition-colors ${
+                              isActive
+                                ? 'bg-[var(--accent)] text-white'
+                                : 'bg-[var(--bg)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
+                            }`}
+                          >
+                            <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Fit to box (auto-shrink) */}
+                <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-subtle)] p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-[var(--text)]">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selected.fitToBox)}
+                        onChange={(e) =>
+                          onUpdateField(selected.id, {
+                            fitToBox: e.target.checked,
+                            minFontSizePt: selected.minFontSizePt ?? 4,
+                          })
+                        }
+                        className="h-4 w-4 rounded border-[var(--border)]"
+                      />
+                      <span>Fit to box (auto-shrink)</span>
+                    </label>
+                    {selected.fitToBox && fittedPt !== undefined && fittedPt < selected.fontSizePt && (
+                      <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--accent-text)]">
+                        {fittedPt.toFixed(1)} pt
+                      </span>
+                    )}
+                  </div>
+                  {selected.fitToBox && (
+                    <div className="mt-2 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-[var(--text-muted)]">Minimum size (pt)</span>
+                      <input
+                        type="number"
+                        min={2}
+                        max={selected.fontSizePt}
+                        step={0.5}
+                        value={selected.minFontSizePt ?? 4}
+                        onChange={(e) =>
+                          onUpdateField(selected.id, {
+                            minFontSizePt: Math.max(2, Number(e.target.value) || 4),
+                          })
+                        }
+                        className="min-h-6 w-16 rounded border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 font-mono text-xs tabular-nums text-[var(--text)]"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -528,7 +675,7 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
             {/* True CMYK Color Picker */}
             <div className="border-t border-[var(--border-subtle)] pt-3">
               <div className="mb-2 flex items-center justify-between">
-                <h3 className="text-xs font-semibold text-[var(--text)]">CMYK ink (%)</h3>
+                <h3 className="text-xs font-semibold text-[var(--text)]">Default CMYK ink (%)</h3>
                 <div className="flex items-center gap-1.5">
                   <span
                     aria-hidden="true"
@@ -584,6 +731,201 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Conditional Rules */}
+            <div className="border-t border-[var(--border-subtle)] pt-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                  <h3 className="text-xs font-semibold text-[var(--text)]">Conditional rules</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={addConditionalRule}
+                  className="flex min-h-6 items-center gap-1 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-text)] transition-colors hover:opacity-90"
+                >
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  Add rule
+                </button>
+              </div>
+
+              {(selected.conditionalRules ?? []).length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)]">
+                  Change ink colour or hide this field when a column matches a condition.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {(selected.conditionalRules ?? []).map((rule, idx) => {
+                    const opMeta =
+                      OPERATOR_LABELS.find((o) => o.value === rule.operator) ?? OPERATOR_LABELS[0];
+                    const isMatched = evaluateConditionalRule(rule, activeRecord);
+                    const ruleColor = rule.color ?? selected.color;
+
+                    return (
+                      <div
+                        key={rule.id}
+                        className={`rounded-md border p-2.5 text-xs ${
+                          isMatched
+                            ? 'border-[var(--accent)] bg-[var(--accent-soft)]/50'
+                            : 'border-[var(--border)] bg-[var(--surface-subtle)]'
+                        }`}
+                      >
+                        <div className="mb-2 flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold text-[var(--text-secondary)]">
+                              Rule {idx + 1}
+                            </span>
+                            {isMatched && (
+                              <span className="rounded bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={`Delete conditional rule ${idx + 1}`}
+                            onClick={() => removeConditionalRule(rule.id)}
+                            className="flex min-h-6 min-w-6 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <label className="block">
+                              <span className="text-[11px] text-[var(--text-muted)]">If column</span>
+                              {placeholders.length > 0 ? (
+                                <select
+                                  value={rule.column}
+                                  onChange={(e) =>
+                                    updateConditionalRule(rule.id, { column: e.target.value })
+                                  }
+                                  className="mt-0.5 min-h-7 w-full rounded border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 text-xs text-[var(--text)]"
+                                >
+                                  <option value="">Select column…</option>
+                                  {placeholders.map((p) => (
+                                    <option key={p.key} value={p.key}>
+                                      {p.key}
+                                    </option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <input
+                                  type="text"
+                                  value={rule.column}
+                                  placeholder="Column name"
+                                  onChange={(e) =>
+                                    updateConditionalRule(rule.id, { column: e.target.value })
+                                  }
+                                  className="mt-0.5 min-h-7 w-full rounded border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 text-xs text-[var(--text)]"
+                                />
+                              )}
+                            </label>
+                            <label className="block">
+                              <span className="text-[11px] text-[var(--text-muted)]">Condition</span>
+                              <select
+                                value={rule.operator}
+                                onChange={(e) =>
+                                  updateConditionalRule(rule.id, {
+                                    operator: e.target.value as ConditionalOperator,
+                                  })
+                                }
+                                className="mt-0.5 min-h-7 w-full rounded border border-[var(--border)] bg-[var(--bg)] px-1.5 py-0.5 text-xs text-[var(--text)]"
+                              >
+                                {OPERATOR_LABELS.map((op) => (
+                                  <option key={op.value} value={op.value}>
+                                    {op.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+
+                          {opMeta.needsValue && (
+                            <input
+                              type="text"
+                              value={rule.value}
+                              placeholder="Match value (e.g. VIP)"
+                              onChange={(e) =>
+                                updateConditionalRule(rule.id, { value: e.target.value })
+                              }
+                              className="min-h-7 w-full rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-0.5 text-xs text-[var(--text)]"
+                            />
+                          )}
+
+                          <label className="flex cursor-pointer items-center gap-1.5 pt-0.5 text-[11px] text-[var(--text-secondary)]">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(rule.hideField)}
+                              onChange={(e) =>
+                                updateConditionalRule(rule.id, { hideField: e.target.checked })
+                              }
+                              className="h-3.5 w-3.5 rounded border-[var(--border)]"
+                            />
+                            <span>Hide field when matched</span>
+                          </label>
+
+                          {!rule.hideField && (
+                            <div className="pt-1">
+                              <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                                <span>Then set CMYK ink</span>
+                                <span
+                                  aria-hidden="true"
+                                  className="h-3.5 w-3.5 rounded border border-[var(--border)]"
+                                  style={{ backgroundColor: cmykToPreviewCss(ruleColor) }}
+                                />
+                              </div>
+                              <div className="grid grid-cols-4 gap-1">
+                                {(['c', 'm', 'y', 'k'] as const).map((ch) => (
+                                  <input
+                                    key={ch}
+                                    type="number"
+                                    aria-label={`Rule ${idx + 1} ${ch.toUpperCase()}`}
+                                    min={0}
+                                    max={100}
+                                    value={ruleColor[ch]}
+                                    onChange={(e) =>
+                                      updateConditionalRule(rule.id, {
+                                        color: {
+                                          ...ruleColor,
+                                          [ch]: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                                        },
+                                      })
+                                    }
+                                    className="min-h-6 w-full rounded border border-[var(--border)] bg-[var(--bg)] px-1 py-0.5 font-mono text-[11px] tabular-nums text-[var(--text)]"
+                                  />
+                                ))}
+                              </div>
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {CMYK_SWATCHES.map((sw) => (
+                                  <button
+                                    key={sw.label}
+                                    type="button"
+                                    title={sw.label}
+                                    onClick={() =>
+                                      updateConditionalRule(rule.id, { color: { ...sw.color } })
+                                    }
+                                    className="flex items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                                  >
+                                    <span
+                                      aria-hidden="true"
+                                      className="h-2 w-2 rounded-sm border border-[var(--border)]"
+                                      style={{ backgroundColor: cmykToPreviewCss(sw.color) }}
+                                    />
+                                    {sw.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}

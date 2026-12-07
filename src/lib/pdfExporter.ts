@@ -1,16 +1,24 @@
-import { PDFDocument, StandardFonts, cmyk, degrees, type PDFFont, type PDFPage, type PDFEmbeddedPage } from 'pdf-lib';
+import {
+  PDFDocument,
+  StandardFonts,
+  cmyk,
+  degrees,
+  type PDFFont,
+  type PDFPage,
+  type PDFEmbeddedPage,
+} from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import type {
   CmykColor,
   CustomFontAsset,
   ExportSettings,
-  ImpositionSettings,
   LoadedPdf,
   NumberingRule,
   PageRotation,
+  PageSheetAssignments,
   PdfBox,
-  PdfPageMeta,
   SpreadsheetData,
+  SpreadsheetSheet,
   StandardFontKey,
   VdpField,
 } from '../types/vdp';
@@ -20,8 +28,13 @@ import {
   visualPtToPdfPt,
   visualRotationToPdfDegrees,
 } from './coordinates';
-import { getRecordAtIndex, getTotalRecordCount } from './dataSources';
-import { resolveTemplate, wrapTextLines } from './templateEngine';
+import { buildSheetExportGroups, getRecordAtIndex } from './dataSources';
+import {
+  computeFitFontSize,
+  resolveFieldStyle,
+  resolveTemplate,
+  wrapTextLines,
+} from './templateEngine';
 import { binaryToBarRuns, generateCode128Bars, generateQrMatrix } from './barcodeVector';
 
 export interface ExportProgress {
@@ -80,89 +93,6 @@ function sanitizeForStandardFont(text: string): string {
     .replace(/[^\x20-\x7E\xA0-\xFF\n]/g, '?');
 }
 
-export interface ComputedImpositionLayout {
-  columns: number;
-  rows: number;
-  perSheet: number;
-  sheetWidthPt: number;
-  sheetHeightPt: number;
-  itemWidthPt: number;
-  itemHeightPt: number;
-  gutterXPt: number;
-  gutterYPt: number;
-  gridOriginXPt: number;
-  gridOriginYPt: number;
-  fits: boolean;
-}
-
-/**
- * Calculate the N-Up imposition grid dimensions (in PDF points) centered on the press sheet.
- */
-export function computeImpositionLayout(
-  imposition: ImpositionSettings,
-  pageMeta: PdfPageMeta,
-): ComputedImpositionLayout {
-  const sheetWidthPt = mmToPt(imposition.sheetWidthMm);
-  const sheetHeightPt = mmToPt(imposition.sheetHeightMm);
-  const itemWidthPt = pageMeta.visualWidthPt;
-  const itemHeightPt = pageMeta.visualHeightPt;
-  const gutterXPt = mmToPt(Math.max(0, imposition.gutterXMm));
-  const gutterYPt = mmToPt(Math.max(0, imposition.gutterYMm));
-  const marginPt = mmToPt(Math.max(0, imposition.marginMm));
-
-  const usableW = Math.max(0, sheetWidthPt - marginPt * 2);
-  const usableH = Math.max(0, sheetHeightPt - marginPt * 2);
-
-  let columns = Math.max(1, Math.floor(imposition.columns));
-  let rows = Math.max(1, Math.floor(imposition.rows));
-
-  if (imposition.autoFit) {
-    columns = Math.max(1, Math.floor((usableW + gutterXPt) / (itemWidthPt + gutterXPt)));
-    rows = Math.max(1, Math.floor((usableH + gutterYPt) / (itemHeightPt + gutterYPt)));
-  }
-
-  const totalGridW = columns * itemWidthPt + (columns - 1) * gutterXPt;
-  const totalGridH = rows * itemHeightPt + (rows - 1) * gutterYPt;
-  const fits = totalGridW <= sheetWidthPt + 0.5 && totalGridH <= sheetHeightPt + 0.5;
-
-  const gridOriginXPt = (sheetWidthPt - totalGridW) / 2;
-  const gridOriginYPt = (sheetHeightPt - totalGridH) / 2;
-
-  return {
-    columns,
-    rows,
-    perSheet: columns * rows,
-    sheetWidthPt,
-    sheetHeightPt,
-    itemWidthPt,
-    itemHeightPt,
-    gutterXPt,
-    gutterYPt,
-    gridOriginXPt,
-    gridOriginYPt,
-    fits,
-  };
-}
-
-/**
- * Determine which 0-based record index (within a chunk of `chunkCount` records)
- * belongs at `(sheetIdx, slotIdx)` for N-Up imposition.
- * Returns null if the slot is empty (trailing sheet padding).
- */
-export function getImposedRecordOffset(
-  sheetIdx: number,
-  slotIdx: number,
-  totalSheets: number,
-  perSheet: number,
-  chunkCount: number,
-  cutAndStack: boolean,
-): number | null {
-  const offset = cutAndStack
-    ? slotIdx * totalSheets + sheetIdx
-    : sheetIdx * perSheet + slotIdx;
-  return offset < chunkCount ? offset : null;
-}
-
 interface FontCacheEntry {
   font: PDFFont;
   isStandard: boolean;
@@ -207,6 +137,9 @@ async function drawFieldOnPage(
   customFonts: CustomFontAsset[],
   fontCache: Map<string, FontCacheEntry>,
 ): Promise<void> {
+  const { color: effectiveColor, hidden } = resolveFieldStyle(field, record);
+  if (hidden) return;
+
   const resolved = resolveTemplate(field.template, record, field.suppressBlankLines);
   if (!resolved.trim()) return;
 
@@ -215,16 +148,48 @@ async function drawFieldOnPage(
   const fieldWidthPt = mmToPt(field.widthMm);
   const fieldHeightPt = mmToPt(field.heightMm);
   const pdfAngle = visualRotationToPdfDegrees(field.rotation, targetRotation);
-  const pdfColor = toPdfCmyk(field.color);
+  const pdfColor = toPdfCmyk(effectiveColor);
 
   if (field.type === 'text') {
     const { font, isStandard } = await resolveFieldFont(outDoc, field.fontId, customFonts, fontCache);
     const safeText = isStandard ? sanitizeForStandardFont(resolved) : resolved;
-    const measure = (s: string) => font.widthOfTextAtSize(s, field.fontSizePt);
-    const { lines } = wrapTextLines(safeText, fieldWidthPt, measure);
 
-    const ascentPt = font.heightAtSize(field.fontSizePt, { descender: false });
-    const lineStepPt = field.fontSizePt * field.lineHeight;
+    let effectiveFontSizePt = field.fontSizePt;
+    let lines: string[];
+
+    if (field.fitToBox) {
+      const fit = computeFitFontSize(
+        safeText,
+        fieldWidthPt,
+        fieldHeightPt,
+        field.fontSizePt,
+        field.minFontSizePt ?? 4,
+        field.lineHeight,
+        (s, sz) => font.widthOfTextAtSize(s, sz),
+        (sz) => font.heightAtSize(sz, { descender: true }),
+      );
+      effectiveFontSizePt = fit.fontSizePt;
+      lines = fit.lines;
+    } else {
+      const measure = (s: string) => font.widthOfTextAtSize(s, effectiveFontSizePt);
+      lines = wrapTextLines(safeText, fieldWidthPt, measure).lines;
+    }
+
+    if (lines.length === 0) return;
+
+    const measure = (s: string) => font.widthOfTextAtSize(s, effectiveFontSizePt);
+    const ascentPt = font.heightAtSize(effectiveFontSizePt, { descender: false });
+    const fullHeightPt = font.heightAtSize(effectiveFontSizePt, { descender: true });
+    const lineStepPt = effectiveFontSizePt * field.lineHeight;
+    const blockHeightPt = (lines.length - 1) * lineStepPt + fullHeightPt;
+
+    const vAlign = field.verticalAlign ?? 'top';
+    let yOffsetPt = 0;
+    if (vAlign === 'middle') {
+      yOffsetPt = Math.max(0, (fieldHeightPt - blockHeightPt) / 2);
+    } else if (vAlign === 'bottom') {
+      yOffsetPt = Math.max(0, fieldHeightPt - blockHeightPt);
+    }
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
@@ -236,7 +201,7 @@ async function drawFieldOnPage(
       } else if (field.align === 'right') {
         localX = fieldWidthPt - lineW;
       }
-      const localY = ascentPt + i * lineStepPt;
+      const localY = yOffsetPt + ascentPt + i * lineStepPt;
 
       const { vx, vy } = fieldLocalPtToVisualPt(
         fieldXPt,
@@ -252,7 +217,7 @@ async function drawFieldOnPage(
       page.drawText(line, {
         x,
         y,
-        size: field.fontSizePt,
+        size: effectiveFontSizePt,
         font,
         color: pdfColor,
         rotate: degrees(pdfAngle),
@@ -268,11 +233,9 @@ async function drawFieldOnPage(
     const offsetX = (fieldWidthPt - sidePt) / 2;
     const offsetY = (fieldHeightPt - sidePt) / 2;
     const cellPt = sidePt / matrix.size;
-    // Slight overlap (0.04pt) prevents hairline anti-aliasing seams between adjacent modules in RIPs
     const overlap = Math.min(0.04, cellPt * 0.05);
 
     for (let r = 0; r < matrix.size; r++) {
-      // Merge horizontal runs of dark modules per row for smaller, cleaner PDF streams
       let c = 0;
       while (c < matrix.size) {
         if (!matrix.data[r * matrix.size + c]) {
@@ -379,84 +342,6 @@ async function drawFieldOnPage(
   }
 }
 
-/**
- * Draw registration-black (100% CMYK) hairline crop marks around a slot on an N-Up sheet.
- */
-function drawCropMarks(
-  page: PDFPage,
-  slotX: number,
-  slotY: number,
-  slotW: number,
-  slotH: number,
-  markLenPt: number,
-  offsetPt: number,
-): void {
-  const regBlack = cmyk(1, 1, 1, 1);
-  const thickness = 0.25;
-
-  const corners = [
-    { x: slotX, y: slotY, dx: -1, dy: -1 },
-    { x: slotX + slotW, y: slotY, dx: 1, dy: -1 },
-    { x: slotX, y: slotY + slotH, dx: -1, dy: 1 },
-    { x: slotX + slotW, y: slotY + slotH, dx: 1, dy: 1 },
-  ];
-
-  for (const c of corners) {
-    // Horizontal mark
-    page.drawLine({
-      start: { x: c.x + c.dx * offsetPt, y: c.y },
-      end: { x: c.x + c.dx * (offsetPt + markLenPt), y: c.y },
-      thickness,
-      color: regBlack,
-    });
-    // Vertical mark
-    page.drawLine({
-      start: { x: c.x, y: c.y + c.dy * offsetPt },
-      end: { x: c.x, y: c.y + c.dy * (offsetPt + markLenPt) },
-      thickness,
-      color: regBlack,
-    });
-  }
-}
-
-/**
- * Place an embedded Form XObject (clipped to CropBox) upright inside an N-Up sheet slot.
- */
-function drawEmbeddedPageInSlot(
-  sheetPage: PDFPage,
-  embedded: PDFEmbeddedPage,
-  meta: PdfPageMeta,
-  slotX: number,
-  slotY: number,
-): void {
-  switch (meta.rotation) {
-    case 0:
-      sheetPage.drawPage(embedded, { x: slotX, y: slotY });
-      break;
-    case 90:
-      sheetPage.drawPage(embedded, {
-        x: slotX,
-        y: slotY + meta.visualHeightPt,
-        rotate: degrees(-90),
-      });
-      break;
-    case 180:
-      sheetPage.drawPage(embedded, {
-        x: slotX + meta.visualWidthPt,
-        y: slotY + meta.visualHeightPt,
-        rotate: degrees(180),
-      });
-      break;
-    case 270:
-      sheetPage.drawPage(embedded, {
-        x: slotX + meta.visualWidthPt,
-        y: slotY,
-        rotate: degrees(90),
-      });
-      break;
-  }
-}
-
 function yieldToMainThread(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -468,14 +353,21 @@ export interface ExportJobParams {
   fields: VdpField[];
   customFonts: CustomFontAsset[];
   exportSettings: ExportSettings;
+  pageSheetAssignments?: PageSheetAssignments;
   onProgress?: (progress: ExportProgress) => void;
   abortSignal?: AbortSignal;
 }
 
+interface ExportWorkItem {
+  sheet: SpreadsheetSheet | null;
+  recordIndexInSheet: number;
+  pageIndices: number[];
+}
+
 /**
- * Generate press-ready, non-destructive VDP PDF(s).
- * Original base PDF pages are embedded ONCE per output file as untouched Form XObjects,
- * preserving all vectors, embedded fonts, CMYK colour profiles, and page boxes.
+ * Generate press-ready, non-destructive VDP PDF(s) matching the exact dimensions,
+ * MediaBox, CropBox, TrimBox, BleedBox, and Rotation of the input PDF.
+ * Original base PDF pages are embedded ONCE per output file as untouched Form XObjects.
  */
 export async function exportVdpPdfs(params: ExportJobParams): Promise<ExportedFile[]> {
   const {
@@ -485,11 +377,30 @@ export async function exportVdpPdfs(params: ExportJobParams): Promise<ExportedFi
     fields,
     customFonts,
     exportSettings,
+    pageSheetAssignments,
     onProgress,
     abortSignal,
   } = params;
 
-  const totalRecords = getTotalRecordCount(spreadsheet, numberingRules);
+  const groups = buildSheetExportGroups(
+    basePdf.pageCount,
+    spreadsheet,
+    numberingRules,
+    pageSheetAssignments,
+  );
+
+  const workItems: ExportWorkItem[] = [];
+  for (const group of groups) {
+    for (let r = 0; r < group.recordCount; r++) {
+      workItems.push({
+        sheet: group.sheet,
+        recordIndexInSheet: r,
+        pageIndices: group.pageIndices,
+      });
+    }
+  }
+
+  const totalRecords = workItems.length;
   if (totalRecords <= 0) {
     throw new Error('No records to export. Import a spreadsheet or add a sequential numbering rule.');
   }
@@ -529,171 +440,79 @@ export async function exportVdpPdfs(params: ExportJobParams): Promise<ExportedFi
     outDoc.registerFontkit(fontkit);
     const fontCache = new Map<string, FontCacheEntry>();
 
-    if (exportSettings.imposition.mode === 'single-up') {
-      // Embed each base PDF page ONCE as an untouched Form XObject
-      const embeddedPages: PDFEmbeddedPage[] = [];
-      for (let p = 0; p < basePdf.pageCount; p++) {
-        const srcPage = srcDoc.getPage(p);
-        embeddedPages.push(await outDoc.embedPage(srcPage));
+    // Embed only the base PDF pages actually referenced by this chunk ONCE as Form XObjects
+    const embeddedByPageIndex = new Map<number, PDFEmbeddedPage | null>();
+    for (let offset = 0; offset < chunkCount; offset++) {
+      for (const p of workItems[recordStart + offset].pageIndices) {
+        if (!embeddedByPageIndex.has(p)) {
+          const srcPage = srcDoc.getPage(p);
+          const hasContents = Boolean(srcPage.node.Contents());
+          embeddedByPageIndex.set(p, hasContents ? await outDoc.embedPage(srcPage) : null);
+        }
       }
+    }
 
-      for (let offset = 0; offset < chunkCount; offset++) {
-        if (abortSignal?.aborted) throw new Error('Export cancelled.');
-        const recIdx = recordStart + offset;
-        const record = getRecordAtIndex(recIdx, spreadsheet, numberingRules);
+    for (let offset = 0; offset < chunkCount; offset++) {
+      if (abortSignal?.aborted) throw new Error('Export cancelled.');
+      const itemIdx = recordStart + offset;
+      const item = workItems[itemIdx];
+      const record = getRecordAtIndex(
+        item.recordIndexInSheet,
+        spreadsheet,
+        numberingRules,
+        item.sheet,
+      );
 
-        for (let p = 0; p < basePdf.pageCount; p++) {
-          const meta = basePdf.pages[p];
-          const outPage = outDoc.addPage([meta.mediaBox.width, meta.mediaBox.height]);
-          outPage.setMediaBox(meta.mediaBox.x, meta.mediaBox.y, meta.mediaBox.width, meta.mediaBox.height);
-          outPage.setCropBox(meta.cropBox.x, meta.cropBox.y, meta.cropBox.width, meta.cropBox.height);
-          if (meta.trimBox) {
-            outPage.setTrimBox(meta.trimBox.x, meta.trimBox.y, meta.trimBox.width, meta.trimBox.height);
-          }
-          if (meta.bleedBox) {
-            outPage.setBleedBox(meta.bleedBox.x, meta.bleedBox.y, meta.bleedBox.width, meta.bleedBox.height);
-          }
-          if (meta.rotation !== 0) {
-            outPage.setRotation(degrees(meta.rotation));
-          }
+      for (const p of item.pageIndices) {
+        const meta = basePdf.pages[p];
+        if (!meta) continue;
+        const embedded = embeddedByPageIndex.get(p);
 
-          // Draw untouched original page Form XObject
-          outPage.drawPage(embeddedPages[p], {
+        const outPage = outDoc.addPage([meta.mediaBox.width, meta.mediaBox.height]);
+        outPage.setMediaBox(meta.mediaBox.x, meta.mediaBox.y, meta.mediaBox.width, meta.mediaBox.height);
+        outPage.setCropBox(meta.cropBox.x, meta.cropBox.y, meta.cropBox.width, meta.cropBox.height);
+        if (meta.trimBox) {
+          outPage.setTrimBox(meta.trimBox.x, meta.trimBox.y, meta.trimBox.width, meta.trimBox.height);
+        }
+        if (meta.bleedBox) {
+          outPage.setBleedBox(meta.bleedBox.x, meta.bleedBox.y, meta.bleedBox.width, meta.bleedBox.height);
+        }
+        if (meta.rotation !== 0) {
+          outPage.setRotation(degrees(meta.rotation));
+        }
+
+        // Draw untouched original page Form XObject (skip if blank page with no Contents stream)
+        if (embedded) {
+          outPage.drawPage(embedded, {
             x: meta.mediaBox.x,
             y: meta.mediaBox.y,
           });
-
-          // Overlay variable fields in true CMYK
-          const pageFields = fieldsByPage.get(p) ?? [];
-          for (const field of pageFields) {
-            await drawFieldOnPage(
-              outDoc,
-              outPage,
-              field,
-              record,
-              meta.cropBox,
-              meta.rotation,
-              customFonts,
-              fontCache,
-            );
-          }
         }
 
-        if (offset % 10 === 0 || offset === chunkCount - 1) {
-          onProgress?.({
-            phase: 'rendering',
-            currentRecord: recIdx + 1,
-            totalRecords,
-            currentChunk: chunkIdx + 1,
-            totalChunks,
-            message: `Processing record ${recIdx + 1} of ${totalRecords}...`,
-          });
-          await yieldToMainThread();
+        // Overlay variable fields in true CMYK
+        const pageFields = fieldsByPage.get(p) ?? [];
+        for (const field of pageFields) {
+          await drawFieldOnPage(
+            outDoc,
+            outPage,
+            field,
+            record,
+            meta.cropBox,
+            meta.rotation,
+            customFonts,
+            fontCache,
+          );
         }
       }
-    } else {
-      // N-Up Imposition (with optional Cut & Stack + crop marks + duplex column mirroring)
-      const imp = exportSettings.imposition;
-      const primaryMeta = basePdf.pages[0];
-      const layout = computeImpositionLayout(imp, primaryMeta);
-      const totalSheets = Math.ceil(chunkCount / layout.perSheet);
-      const markLenPt = mmToPt(imp.cropMarkLengthMm);
-      const markOffsetPt = mmToPt(imp.cropMarkOffsetMm);
 
-      // Embed each base page clipped to its CropBox ONCE as an untouched Form XObject
-      const embeddedPages: PDFEmbeddedPage[] = [];
-      for (let p = 0; p < basePdf.pageCount; p++) {
-        const srcPage = srcDoc.getPage(p);
-        const cb = basePdf.pages[p].cropBox;
-        embeddedPages.push(
-          await outDoc.embedPage(srcPage, {
-            left: cb.x,
-            bottom: cb.y,
-            right: cb.x + cb.width,
-            top: cb.y + cb.height,
-          }),
-        );
-      }
-
-      for (let sheetIdx = 0; sheetIdx < totalSheets; sheetIdx++) {
-        if (abortSignal?.aborted) throw new Error('Export cancelled.');
-
-        for (let p = 0; p < basePdf.pageCount; p++) {
-          const meta = basePdf.pages[p];
-          const sheetPage = outDoc.addPage([layout.sheetWidthPt, layout.sheetHeightPt]);
-          const isBackSide = basePdf.pageCount > 1 && p % 2 === 1;
-          const pageFields = fieldsByPage.get(p) ?? [];
-
-          for (let row = 0; row < layout.rows; row++) {
-            for (let col = 0; col < layout.columns; col++) {
-              const slotIdx = row * layout.columns + col;
-              const recOffset = getImposedRecordOffset(
-                sheetIdx,
-                slotIdx,
-                totalSheets,
-                layout.perSheet,
-                chunkCount,
-                imp.cutAndStack,
-              );
-              if (recOffset === null) continue;
-
-              const recIdx = recordStart + recOffset;
-              const record = getRecordAtIndex(recIdx, spreadsheet, numberingRules);
-
-              // Mirror columns on back side so duplex flips register front-to-back
-              const drawCol = isBackSide ? layout.columns - 1 - col : col;
-              const slotX =
-                layout.gridOriginXPt + drawCol * (layout.itemWidthPt + layout.gutterXPt);
-              // Row 0 is top row visually -> highest Y in PDF bottom-left coordinates
-              const slotY =
-                layout.gridOriginYPt +
-                (layout.rows - 1 - row) * (layout.itemHeightPt + layout.gutterYPt);
-
-              drawEmbeddedPageInSlot(sheetPage, embeddedPages[p], meta, slotX, slotY);
-
-              const slotBox: PdfBox = {
-                x: slotX,
-                y: slotY,
-                width: meta.visualWidthPt,
-                height: meta.visualHeightPt,
-              };
-
-              for (const field of pageFields) {
-                await drawFieldOnPage(
-                  outDoc,
-                  sheetPage,
-                  field,
-                  record,
-                  slotBox,
-                  0,
-                  customFonts,
-                  fontCache,
-                );
-              }
-
-              if (imp.cropMarks) {
-                drawCropMarks(
-                  sheetPage,
-                  slotX,
-                  slotY,
-                  meta.visualWidthPt,
-                  meta.visualHeightPt,
-                  markLenPt,
-                  markOffsetPt,
-                );
-              }
-            }
-          }
-        }
-
-        const processedSoFar = Math.min(recordEnd, recordStart + (sheetIdx + 1) * layout.perSheet);
+      if (offset % 10 === 0 || offset === chunkCount - 1) {
         onProgress?.({
           phase: 'rendering',
-          currentRecord: processedSoFar,
+          currentRecord: itemIdx + 1,
           totalRecords,
           currentChunk: chunkIdx + 1,
           totalChunks,
-          message: `Imposing sheet ${sheetIdx + 1} of ${totalSheets} (file ${chunkIdx + 1}/${totalChunks})...`,
+          message: `Processing record ${itemIdx + 1} of ${totalRecords}...`,
         });
         await yieldToMainThread();
       }

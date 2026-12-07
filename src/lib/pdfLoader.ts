@@ -1,31 +1,12 @@
-import { PDFDocument, PDFName, PDFArray, PDFNumber } from 'pdf-lib';
+import { PDFDocument } from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import type { LoadedPdf, PdfBox, PdfPageMeta } from '../types/vdp';
-import { buildPageMeta } from './coordinates';
+import type { LoadedPdf } from '../types/vdp';
+import { inspectBasePdfBytes } from './pdfInspect';
+
+export { inspectBasePdfBytes };
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
-
-function readOptionalBox(pageNode: ReturnType<PDFDocument['getPage']>['node'], key: string): PdfBox | null {
-  const raw = pageNode.lookup(PDFName.of(key));
-  if (!(raw instanceof PDFArray) || raw.size() < 4) return null;
-  const nums: number[] = [];
-  for (let i = 0; i < 4; i++) {
-    const item = raw.lookup(i);
-    if (item instanceof PDFNumber) {
-      nums.push(item.asNumber());
-    } else {
-      return null;
-    }
-  }
-  const [x1, y1, x2, y2] = nums;
-  const x = Math.min(x1, x2);
-  const y = Math.min(y1, y2);
-  const width = Math.abs(x2 - x1);
-  const height = Math.abs(y2 - y1);
-  if (width <= 0 || height <= 0) return null;
-  return { x, y, width, height };
-}
 
 /**
  * Load a base PDF using pdf-lib purely to inspect page count, MediaBox,
@@ -37,27 +18,54 @@ export async function loadBasePdf(file: File): Promise<LoadedPdf> {
   return inspectBasePdfBytes(bytes, file.name);
 }
 
-export async function inspectBasePdfBytes(bytes: Uint8Array, fileName: string): Promise<LoadedPdf> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
-  const pages: PdfPageMeta[] = [];
-
-  for (let i = 0; i < doc.getPageCount(); i++) {
-    const page = doc.getPage(i);
-    const mediaBox = page.getMediaBox();
-    const rawCrop = readOptionalBox(page.node, 'CropBox');
-    const rawTrim = readOptionalBox(page.node, 'TrimBox');
-    const rawBleed = readOptionalBox(page.node, 'BleedBox');
-    const rotationDeg = page.getRotation().angle;
-
-    pages.push(buildPageMeta(i, mediaBox, rawCrop, rawTrim, rawBleed, rotationDeg));
+/**
+ * Load one or more PDF files (optionally appending to an existing LoadedPdf)
+ * by copying all pages into a single combined PDFDocument while preserving
+ * each page's boxes, rotation, and source file name.
+ */
+export async function loadAndMergePdfs(
+  files: File[],
+  existing: LoadedPdf | null = null,
+): Promise<LoadedPdf> {
+  if (!existing && files.length === 1) {
+    return loadBasePdf(files[0]);
   }
 
-  return {
-    fileName,
-    bytes,
-    pageCount: pages.length,
-    pages,
-  };
+  const mergedDoc = await PDFDocument.create();
+  const sourceNames: string[] = [];
+
+  if (existing) {
+    const existingDoc = await PDFDocument.load(existing.bytes, { ignoreEncryption: false });
+    const copied = await mergedDoc.copyPages(existingDoc, existingDoc.getPageIndices());
+    copied.forEach((p, idx) => {
+      mergedDoc.addPage(p);
+      sourceNames.push(existing.pages[idx]?.sourceFileName ?? existing.fileName);
+    });
+  }
+
+  for (const file of files) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const srcDoc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+    const copied = await mergedDoc.copyPages(srcDoc, srcDoc.getPageIndices());
+    copied.forEach((p) => {
+      mergedDoc.addPage(p);
+      sourceNames.push(file.name);
+    });
+  }
+
+  const combinedBytes = await mergedDoc.save({ useObjectStreams: true });
+  const combinedName = existing
+    ? `${existing.fileName.replace(/\.pdf$/i, '')} + ${files.length} PDF${files.length > 1 ? 's' : ''}`
+    : files.length === 1
+      ? files[0].name
+      : `${files.length} combined PDFs`;
+
+  const inspected = await inspectBasePdfBytes(combinedBytes, combinedName);
+  inspected.pages = inspected.pages.map((p, idx) => ({
+    ...p,
+    sourceFileName: sourceNames[idx] ?? combinedName,
+  }));
+  return inspected;
 }
 
 /**

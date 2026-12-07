@@ -1,4 +1,11 @@
-import type { ExportSettings, NumberingRule, VdpField, VdpPreset } from '../types/vdp';
+import {
+  DEFAULT_EXPORT_SETTINGS,
+  type ExportSettings,
+  type NumberingRule,
+  type PageSheetAssignments,
+  type VdpField,
+  type VdpPreset,
+} from '../types/vdp';
 
 const RECENT_PRESETS_KEY = 'pressflow_vdp_recent_presets_v1';
 const MAX_RECENT_PRESETS = 12;
@@ -9,6 +16,7 @@ export function createPresetObject(
   numberingRules: NumberingRule[],
   exportSettings: ExportSettings,
   basePdfName?: string,
+  pageSheetAssignments?: PageSheetAssignments,
 ): VdpPreset {
   return {
     version: 1,
@@ -19,6 +27,7 @@ export function createPresetObject(
     fields,
     numberingRules,
     exportSettings,
+    pageSheetAssignments,
   };
 }
 
@@ -31,6 +40,7 @@ export function parsePresetJson(raw: string): VdpPreset {
   if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.fields)) {
     throw new Error('Invalid VDP preset file format (expected version 1 preset JSON).');
   }
+  const rawExport = parsed.exportSettings as Partial<ExportSettings> | undefined;
   return {
     version: 1,
     id: parsed.id || crypto.randomUUID(),
@@ -39,7 +49,17 @@ export function parsePresetJson(raw: string): VdpPreset {
     basePdfName: parsed.basePdfName,
     fields: parsed.fields,
     numberingRules: Array.isArray(parsed.numberingRules) ? parsed.numberingRules : [],
-    exportSettings: parsed.exportSettings as ExportSettings,
+    exportSettings: {
+      chunkSize:
+        typeof rawExport?.chunkSize === 'number'
+          ? rawExport.chunkSize
+          : DEFAULT_EXPORT_SETTINGS.chunkSize,
+      fileNamePrefix:
+        typeof rawExport?.fileNamePrefix === 'string'
+          ? rawExport.fileNamePrefix
+          : DEFAULT_EXPORT_SETTINGS.fileNamePrefix,
+    },
+    pageSheetAssignments: parsed.pageSheetAssignments,
   };
 }
 
