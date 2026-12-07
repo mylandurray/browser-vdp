@@ -18,6 +18,7 @@ import {
 } from './types/vdp';
 import { inspectBasePdfBytes, loadAndMergePdfs, openPdfJsDocument } from './lib/pdfLoader';
 import { addBleedToPdf } from './lib/pdfBleed';
+import { copyPageLayout, type CopyLayoutMode } from './lib/layoutCopy';
 import {
   autoMapPagesToSheets,
   getAvailablePlaceholders,
@@ -542,6 +543,33 @@ export const App: React.FC = () => {
     });
   };
 
+  const handleCopyPageLayout = (
+    sourcePageIndex: number,
+    targetPageIndices: number[],
+    mode: CopyLayoutMode,
+  ) => {
+    const previousFields = fields;
+    const sourceCount = fields.filter((f) => f.pageIndex === sourcePageIndex).length;
+    const validTargets = targetPageIndices.filter((i) => i !== sourcePageIndex);
+    if (sourceCount === 0 || validTargets.length === 0) return;
+
+    const next = copyPageLayout(fields, sourcePageIndex, validTargets, mode);
+    setFields(next);
+    showToast(
+      `Copied ${sourceCount} field${sourceCount === 1 ? '' : 's'} from Page ${sourcePageIndex + 1} to ${
+        validTargets.length
+      } other page${validTargets.length === 1 ? '' : 's'} (${mode}).`,
+      'info',
+      {
+        label: 'Undo',
+        onClick: () => {
+          setFields(previousFields);
+          setToast(null);
+        },
+      },
+    );
+  };
+
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg)] text-[var(--text)]">
       <StepNav
@@ -660,6 +688,7 @@ export const App: React.FC = () => {
             customFonts={customFonts}
             onChangeFields={setFields}
             onDeleteField={handleDeleteField}
+            onCopyPageLayout={handleCopyPageLayout}
             onUploadCustomFont={handleUploadCustomFont}
             onNext={() => setStep(4)}
           />

@@ -15,6 +15,7 @@ import {
   Magnet,
   ArrowRight,
   RotateCw,
+  CopyPlus,
 } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
@@ -44,6 +45,7 @@ import {
 } from '../lib/templateEngine';
 import { binaryToBarRuns, generateCode128Bars, generateQrMatrix } from '../lib/barcodeVector';
 import { renderPdfJsPageToCanvas } from '../lib/pdfLoader';
+import type { CopyLayoutMode } from '../lib/layoutCopy';
 import { FieldInspector } from './FieldInspector';
 
 interface StepEditorProps {
@@ -56,6 +58,11 @@ interface StepEditorProps {
   customFonts: CustomFontAsset[];
   onChangeFields: (fields: VdpField[]) => void;
   onDeleteField: (id: string) => void;
+  onCopyPageLayout: (
+    sourcePageIndex: number,
+    targetPageIndices: number[],
+    mode: CopyLayoutMode,
+  ) => void;
   onUploadCustomFont: (file: File) => void;
   onNext: () => void;
 }
@@ -86,6 +93,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   customFonts,
   onChangeFields,
   onDeleteField,
+  onCopyPageLayout,
   onUploadCustomFont,
   onNext,
 }) => {
@@ -95,6 +103,12 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   const [showTrimBox, setShowTrimBox] = useState(true);
   const [showBleedBox, setShowBleedBox] = useState(true);
   const [snapEnabled, setSnapEnabled] = useState(true);
+
+  // Copy layout popover state
+  const [copyMenuOpen, setCopyMenuOpen] = useState(false);
+  const [copyTargets, setCopyTargets] = useState<Set<number>>(new Set());
+  const [copyMode, setCopyMode] = useState<CopyLayoutMode>('replace');
+  const copyMenuRef = useRef<HTMLDivElement>(null);
 
   const [recordIndex, setRecordIndex] = useState(0);
   const [previewLongest, setPreviewLongest] = useState(false);
@@ -489,6 +503,59 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   };
 
   const pageFields = fields.filter((f) => f.pageIndex === pageMeta.pageIndex);
+  const otherPages = basePdf.pages.filter((p) => p.pageIndex !== pageMeta.pageIndex);
+
+  // Close copy layout menu on outside click or Escape
+  useEffect(() => {
+    if (!copyMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (copyMenuRef.current && !copyMenuRef.current.contains(e.target as Node)) {
+        setCopyMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCopyMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [copyMenuOpen]);
+
+  const openCopyMenu = () => {
+    if (copyMenuOpen) {
+      setCopyMenuOpen(false);
+      return;
+    }
+    setCopyTargets(new Set(otherPages.map((p) => p.pageIndex)));
+    setCopyMenuOpen(true);
+  };
+
+  const toggleCopyTarget = (pageIdx: number) => {
+    setCopyTargets((prev) => {
+      const next = new Set(prev);
+      if (next.has(pageIdx)) next.delete(pageIdx);
+      else next.add(pageIdx);
+      return next;
+    });
+  };
+
+  const handleConfirmCopySelected = () => {
+    if (copyTargets.size === 0) return;
+    onCopyPageLayout(pageMeta.pageIndex, Array.from(copyTargets), copyMode);
+    setCopyMenuOpen(false);
+  };
+
+  const handleCopyAllOtherPages = () => {
+    onCopyPageLayout(
+      pageMeta.pageIndex,
+      otherPages.map((p) => p.pageIndex),
+      copyMode,
+    );
+    setCopyMenuOpen(false);
+  };
 
   return (
     <div className="flex min-h-[calc(100vh-3.5rem)] flex-col lg:h-[calc(100vh-3.5rem)] lg:overflow-hidden">
@@ -497,26 +564,165 @@ export const StepEditor: React.FC<StepEditorProps> = ({
         {/* Left: Add fields & Page Switcher */}
         <div className="flex flex-wrap items-center gap-2">
           {basePdf.pageCount > 1 && (
-            <div className="flex items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--surface-subtle)]">
-              {basePdf.pages.map((p) => (
+            <>
+              <div className="flex items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--surface-subtle)]">
+                {basePdf.pages.map((p) => (
+                  <button
+                    key={p.pageIndex}
+                    type="button"
+                    aria-pressed={pageMeta.pageIndex === p.pageIndex}
+                    onClick={() => {
+                      setCurrentPageIndex(p.pageIndex);
+                      setSelectedFieldId(null);
+                      setCopyMenuOpen(false);
+                    }}
+                    className={`min-h-7 px-2.5 py-1 text-xs font-semibold transition-colors ${
+                      pageMeta.pageIndex === p.pageIndex
+                        ? 'bg-[var(--accent)] text-white'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
+                    }`}
+                  >
+                    Page {p.pageIndex + 1}
+                  </button>
+                ))}
+              </div>
+
+              {/* Copy layout to other pages / sheets */}
+              <div className="relative" ref={copyMenuRef}>
                 <button
-                  key={p.pageIndex}
                   type="button"
-                  aria-pressed={pageMeta.pageIndex === p.pageIndex}
-                  onClick={() => {
-                    setCurrentPageIndex(p.pageIndex);
-                    setSelectedFieldId(null);
-                  }}
-                  className={`min-h-7 px-2.5 py-1 text-xs font-semibold transition-colors ${
-                    pageMeta.pageIndex === p.pageIndex
-                      ? 'bg-[var(--accent)] text-white'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
+                  disabled={pageFields.length === 0}
+                  aria-expanded={copyMenuOpen}
+                  aria-haspopup="dialog"
+                  title={
+                    pageFields.length === 0
+                      ? 'Add at least one field on this page before copying layout'
+                      : 'Copy this page’s fields to other pages or sheets'
+                  }
+                  onClick={openCopyMenu}
+                  className={`flex min-h-7 items-center gap-1 rounded-md border px-2 py-1 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                    copyMenuOpen
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-subtle)]'
                   }`}
                 >
-                  Page {p.pageIndex + 1}
+                  <CopyPlus className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                  Copy layout
                 </button>
-              ))}
-            </div>
+
+                {copyMenuOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Copy layout to other pages or sheets"
+                    className="absolute top-full left-0 z-40 mt-1.5 w-72 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 shadow-xl"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
+                      <span className="text-xs font-semibold text-[var(--text)]">
+                        Copy Page {pageMeta.pageIndex + 1} ({pageFields.length}{' '}
+                        {pageFields.length === 1 ? 'field' : 'fields'})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleCopyAllOtherPages}
+                        className="rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-text)] hover:opacity-90"
+                      >
+                        All ({otherPages.length})
+                      </button>
+                    </div>
+
+                    <div className="mt-2 max-h-48 space-y-1 overflow-y-auto">
+                      {otherPages.map((p) => {
+                        const info = getAssignedSheetForPage(
+                          spreadsheet,
+                          p.pageIndex,
+                          pageSheetAssignments,
+                        );
+                        const targetFieldCount = fields.filter(
+                          (f) => f.pageIndex === p.pageIndex,
+                        ).length;
+                        const checked = copyTargets.has(p.pageIndex);
+                        return (
+                          <label
+                            key={p.pageIndex}
+                            className="flex cursor-pointer items-center justify-between gap-2 rounded px-1.5 py-1 text-xs hover:bg-[var(--surface-subtle)]"
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleCopyTarget(p.pageIndex)}
+                                className="h-3.5 w-3.5 rounded border-[var(--border)]"
+                              />
+                              <span className="truncate font-medium text-[var(--text)]">
+                                Page {p.pageIndex + 1}
+                                {info.skipped
+                                  ? ' · Skipped'
+                                  : info.sheet
+                                    ? ` · ${info.sheet.name}`
+                                    : ''}
+                              </span>
+                            </span>
+                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                              {targetFieldCount}f
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-2.5 border-t border-[var(--border-subtle)] pt-2">
+                      <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                        Existing fields on target:
+                      </span>
+                      <div className="mt-1 flex overflow-hidden rounded-md border border-[var(--border)]">
+                        <button
+                          type="button"
+                          aria-pressed={copyMode === 'replace'}
+                          onClick={() => setCopyMode('replace')}
+                          className={`min-h-7 flex-1 text-xs font-semibold transition-colors ${
+                            copyMode === 'replace'
+                              ? 'bg-[var(--accent)] text-white'
+                              : 'bg-[var(--bg)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
+                          }`}
+                        >
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={copyMode === 'append'}
+                          onClick={() => setCopyMode('append')}
+                          className={`min-h-7 flex-1 text-xs font-semibold transition-colors ${
+                            copyMode === 'append'
+                              ? 'bg-[var(--accent)] text-white'
+                              : 'bg-[var(--bg)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
+                          }`}
+                        >
+                          Append
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setCopyMenuOpen(false)}
+                        className="min-h-7 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={copyTargets.size === 0}
+                        onClick={handleConfirmCopySelected}
+                        className="min-h-7 rounded-md bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-white hover:bg-[var(--accent-hover)] disabled:opacity-45"
+                      >
+                        Copy to {copyTargets.size} {copyTargets.size === 1 ? 'page' : 'pages'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </>
           )}
 
           <div className="flex items-center gap-1">

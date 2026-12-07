@@ -28,6 +28,7 @@ import {
   resolveTemplate,
 } from '../templateEngine';
 import { addBleedToPdf, pdfNeedsBleed } from '../pdfBleed';
+import { copyPageLayout } from '../layoutCopy';
 import { inspectBasePdfBytes } from '../pdfInspect';
 import { exportVdpPdfs } from '../pdfExporter';
 import {
@@ -529,5 +530,58 @@ describe('Non-destructive pdf-lib Form XObject export (always same as input PDF)
     expect(outPage.getRotation().angle).toBe(90);
     expect(outPage.getTrimBox().width).toBeCloseTo(mmToPt(100), 1);
     expect(outPage.getTrimBox().height).toBeCloseTo(mmToPt(148), 1);
+  });
+});
+
+describe('Copy layout to other pages / sheets', () => {
+  it('deep-clones fields to selected or all target pages in replace and append modes', () => {
+    const f1: VdpField = {
+      id: 'f1',
+      name: 'Name',
+      type: 'text',
+      pageIndex: 0,
+      xMm: 12,
+      yMm: 20,
+      widthMm: 60,
+      heightMm: 14,
+      rotation: 0,
+      template: '{{Name}}',
+      fontId: 'Helvetica-Bold',
+      fontSizePt: 14,
+      lineHeight: 1.2,
+      align: 'center',
+      verticalAlign: 'middle',
+      fitToBox: true,
+      suppressBlankLines: true,
+      color: { c: 0, m: 0, y: 0, k: 100 },
+      conditionalRules: [
+        {
+          id: 'cr1',
+          column: 'Tier',
+          operator: 'equals',
+          value: 'VIP',
+          color: { c: 0, m: 100, y: 100, k: 0 },
+        },
+      ],
+    };
+    const existingP1: VdpField = {
+      ...f1,
+      id: 'old-p1',
+      name: 'Old Field',
+      pageIndex: 1,
+    };
+
+    const replaced = copyPageLayout([f1, existingP1], 0, [1, 2], 'replace');
+    expect(replaced).toHaveLength(3);
+    expect(replaced.filter((f) => f.pageIndex === 1)).toHaveLength(1);
+    expect(replaced.filter((f) => f.pageIndex === 2)).toHaveLength(1);
+
+    const p2Clone = replaced.find((f) => f.pageIndex === 2)!;
+    expect(p2Clone.id).not.toBe(f1.id);
+    expect(p2Clone.conditionalRules?.[0].id).not.toBe('cr1');
+    expect(p2Clone.color).not.toBe(f1.color);
+
+    const appended = copyPageLayout([f1, existingP1], 0, [1], 'append');
+    expect(appended.filter((f) => f.pageIndex === 1)).toHaveLength(2);
   });
 });
