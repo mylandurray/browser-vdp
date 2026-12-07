@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Type,
   QrCode,
@@ -16,19 +16,35 @@ import {
   ArrowRight,
   RotateCw,
   CopyPlus,
+  Ruler,
+  Lock,
+  Unlock,
+  Eye,
+  EyeOff,
+  Trash2,
+  Plus,
+  X,
 } from 'lucide-react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import {
   STANDARD_FONTS,
   type CustomFontAsset,
   type FieldType,
+  type GuideOrientation,
   type LoadedPdf,
   type NumberingRule,
   type PageSheetAssignments,
+  type RulerGuide,
   type SpreadsheetData,
   type VdpField,
 } from '../types/vdp';
 import { cmykToPreviewCss, mmToPt, ptToMm, roundMm } from '../lib/coordinates';
+import {
+  getGuideSnapTargets,
+  isGuideWithinPage,
+  snapGuidePosition,
+} from '../lib/rulers';
+import { RULER_SIZE_PX, RulerTrack } from './CanvasRulers';
 import {
   buildLongestValuesRecord,
   getAssignedSheetForPage,
@@ -55,8 +71,10 @@ interface StepEditorProps {
   numberingRules: NumberingRule[];
   pageSheetAssignments: PageSheetAssignments;
   fields: VdpField[];
+  guides: RulerGuide[];
   customFonts: CustomFontAsset[];
   onChangeFields: (fields: VdpField[]) => void;
+  onChangeGuides: (guides: RulerGuide[]) => void;
   onDeleteField: (id: string) => void;
   onCopyPageLayout: (
     sourcePageIndex: number,
@@ -70,6 +88,16 @@ interface StepEditorProps {
 interface SnapGuide {
   axis: 'x' | 'y';
   posMm: number;
+}
+
+interface DraggingGuideState {
+  /** null when pulling a brand new guide from a ruler */
+  id: string | null;
+  orientation: GuideOrientation;
+  posMm: number;
+  outside: boolean;
+  /** Offset along the perpendicular axis (px within the page stage) for the coordinate badge */
+  badgeOffsetPx: number;
 }
 
 const SNAP_THRESHOLD_MM = 1.8;
@@ -90,8 +118,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   numberingRules,
   pageSheetAssignments,
   fields,
+  guides,
   customFonts,
   onChangeFields,
+  onChangeGuides,
   onDeleteField,
   onCopyPageLayout,
   onUploadCustomFont,
@@ -99,10 +129,30 @@ export const StepEditor: React.FC<StepEditorProps> = ({
 }) => {
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
+  const [selectedGuideId, setSelectedGuideId] = useState<string | null>(null);
+  const [editingGuideId, setEditingGuideId] = useState<string | null>(null);
+  const [editingGuideValue, setEditingGuideValue] = useState('');
   const [zoom, setZoom] = useState(1.2);
   const [showTrimBox, setShowTrimBox] = useState(true);
   const [showBleedBox, setShowBleedBox] = useState(true);
   const [snapEnabled, setSnapEnabled] = useState(true);
+  const [showRulers, setShowRulers] = useState(true);
+  const [showGuides, setShowGuides] = useState(true);
+  const [guidesLocked, setGuidesLocked] = useState(false);
+
+  // Guides popover state
+  const [guidesMenuOpen, setGuidesMenuOpen] = useState(false);
+  const [newGuideOrientation, setNewGuideOrientation] = useState<GuideOrientation>('vertical');
+  const [newGuidePosInput, setNewGuidePosInput] = useState('10');
+  const guidesMenuRef = useRef<HTMLDivElement>(null);
+
+  // Ruler alignment & interactive guide drag state
+  const [rulerOrigin, setRulerOrigin] = useState({ x: 0, y: 0 });
+  const [cursorPageMm, setCursorPageMm] = useState<{ x: number; y: number } | null>(null);
+  const [draggingGuide, setDraggingGuide] = useState<DraggingGuideState | null>(null);
+  const pageStageRef = useRef<HTMLDivElement>(null);
+  const topRulerSlotRef = useRef<HTMLDivElement>(null);
+  const leftRulerSlotRef = useRef<HTMLDivElement>(null);
 
   // Copy layout popover state
   const [copyMenuOpen, setCopyMenuOpen] = useState(false);
@@ -195,6 +245,55 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   const pxPerMm = mmToPt(1) * zoom;
   const pageCssWidth = pageMeta.visualWidthPt * zoom;
   const pageCssHeight = pageMeta.visualHeightPt * zoom;
+
+  const pageGuides = useMemo(
+    () => guides.filter((g) => g.pageIndex === pageMeta.pageIndex),
+    [guides, pageMeta.pageIndex],
+  );
+
+  // Keep sticky ruler origins aligned with the scrolled/zoomed PDF page stage
+  const syncRulerOrigin = useCallback(() => {
+    const stage = pageStageRef.current;
+    const topSlot = topRulerSlotRef.current;
+    const leftSlot = leftRulerSlotRef.current;
+    if (!stage || !topSlot || !leftSlot) return;
+    const stageRect = stage.getBoundingClientRect();
+    const topRect = topSlot.getBoundingClientRect();
+    const leftRect = leftSlot.getBoundingClientRect();
+    const nextX = stageRect.left - topRect.left;
+    const nextY = stageRect.top - leftRect.top;
+    setRulerOrigin((prev) =>
+      Math.abs(prev.x - nextX) < 0.25 && Math.abs(prev.y - nextY) < 0.25
+        ? prev
+        : { x: nextX, y: nextY },
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!showRulers) return;
+    syncRulerOrigin();
+    const rafId = window.requestAnimationFrame(syncRulerOrigin);
+    const viewport = viewportContainerRef.current;
+    const stage = pageStageRef.current;
+
+    const onScroll = () => syncRulerOrigin();
+    viewport?.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', syncRulerOrigin);
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(syncRulerOrigin);
+      if (viewport) ro.observe(viewport);
+      if (stage) ro.observe(stage);
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      viewport?.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', syncRulerOrigin);
+      ro?.disconnect();
+    };
+  }, [showRulers, syncRulerOrigin, zoom, pageCssWidth, pageCssHeight, pageMeta.pageIndex]);
 
   // Key excluding xMm/yMm so dragging a field does not re-measure text overflow on every frame
   const overflowMeasureSignature = currentPageFields
@@ -319,17 +418,67 @@ export const StepEditor: React.FC<StepEditorProps> = ({
     if (selectedFieldId === id) setSelectedFieldId(null);
   };
 
-  // Keyboard shortcuts for nudging, duplicating, deleting, and Escape deselect
+  // Keyboard shortcuts for nudging, duplicating, deleting, Escape, and ruler/guide toggles
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!selectedFieldId) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
-      if (e.key === 'Escape') {
-        setSelectedFieldId(null);
+      // Shift+R toggles rulers (Figma/web-safe equivalent to Photoshop Cmd/Ctrl+R)
+      if (e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        setShowRulers((v) => !v);
         return;
       }
+
+      // Ctrl/Cmd+; toggles guides (Photoshop standard)
+      if ((e.metaKey || e.ctrlKey) && e.key === ';') {
+        e.preventDefault();
+        setShowGuides((v) => !v);
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        setSelectedFieldId(null);
+        setSelectedGuideId(null);
+        setEditingGuideId(null);
+        return;
+      }
+
+      // Guide keyboard nudging & deletion
+      if (selectedGuideId && !guidesLocked) {
+        const guide = guides.find((g) => g.id === selectedGuideId);
+        if (guide) {
+          const step = e.shiftKey ? 2 : 0.5;
+          const pageLimit =
+            guide.orientation === 'vertical'
+              ? pageMeta.visualWidthMm
+              : pageMeta.visualHeightMm;
+
+          if (e.key === 'Delete' || e.key === 'Backspace') {
+            e.preventDefault();
+            onChangeGuides(guides.filter((g) => g.id !== guide.id));
+            setSelectedGuideId(null);
+            return;
+          }
+          if (guide.orientation === 'vertical' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+            e.preventDefault();
+            const delta = e.key === 'ArrowLeft' ? -step : step;
+            const nextPos = roundMm(Math.max(0, Math.min(pageLimit, guide.posMm + delta)), 2);
+            onChangeGuides(guides.map((g) => (g.id === guide.id ? { ...g, posMm: nextPos } : g)));
+            return;
+          }
+          if (guide.orientation === 'horizontal' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+            e.preventDefault();
+            const delta = e.key === 'ArrowUp' ? -step : step;
+            const nextPos = roundMm(Math.max(0, Math.min(pageLimit, guide.posMm + delta)), 2);
+            onChangeGuides(guides.map((g) => (g.id === guide.id ? { ...g, posMm: nextPos } : g)));
+            return;
+          }
+        }
+      }
+
+      if (!selectedFieldId) return;
 
       const field = fields.find((f) => f.id === selectedFieldId);
       if (!field) return;
@@ -358,12 +507,169 @@ export const StepEditor: React.FC<StepEditorProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedFieldId, fields]);
+  }, [selectedFieldId, selectedGuideId, guidesLocked, fields, guides, pageMeta.visualWidthMm, pageMeta.visualHeightMm]);
+
+  // Dragging a new guide from a ruler or repositioning an existing guide
+  const startDragGuide = (
+    orientation: GuideOrientation,
+    existingGuideId: string | null,
+    e: React.PointerEvent,
+  ) => {
+    if (guidesLocked) return;
+    e.stopPropagation();
+    setSelectedFieldId(null);
+    setEditingGuideId(null);
+    if (!showGuides) setShowGuides(true);
+
+    const pageSizeMm =
+      orientation === 'vertical' ? pageMeta.visualWidthMm : pageMeta.visualHeightMm;
+    const perpSizePx = orientation === 'vertical' ? pageCssHeight : pageCssWidth;
+
+    const guideTargets: number[] = [pageSizeMm / 2];
+    if (pageMeta.trimBoxMm) {
+      if (orientation === 'vertical') {
+        guideTargets.push(pageMeta.trimBoxMm.x, pageMeta.trimBoxMm.x + pageMeta.trimBoxMm.width);
+      } else {
+        guideTargets.push(pageMeta.trimBoxMm.y, pageMeta.trimBoxMm.y + pageMeta.trimBoxMm.height);
+      }
+    }
+    if (pageMeta.bleedBoxMm) {
+      if (orientation === 'vertical') {
+        guideTargets.push(pageMeta.bleedBoxMm.x, pageMeta.bleedBoxMm.x + pageMeta.bleedBoxMm.width);
+      } else {
+        guideTargets.push(pageMeta.bleedBoxMm.y, pageMeta.bleedBoxMm.y + pageMeta.bleedBoxMm.height);
+      }
+    }
+
+    const computeState = (ev: { clientX: number; clientY: number; shiftKey: boolean; altKey: boolean }) => {
+      const stageRect = pageStageRef.current?.getBoundingClientRect();
+      if (!stageRect) return null;
+      const rawPosMm =
+        orientation === 'vertical'
+          ? (ev.clientX - stageRect.left) / pxPerMm
+          : (ev.clientY - stageRect.top) / pxPerMm;
+      const { posMm } = snapGuidePosition(rawPosMm, {
+        pageSizeMm,
+        snapEnabled,
+        shiftKey: ev.shiftKey,
+        altKey: ev.altKey,
+        targetsMm: guideTargets,
+      });
+      const outside = !isGuideWithinPage(posMm, pageSizeMm);
+      const rawPerp =
+        orientation === 'vertical'
+          ? ev.clientY - stageRect.top
+          : ev.clientX - stageRect.left;
+      const badgeOffsetPx = Math.max(20, Math.min(Math.max(20, perpSizePx - 20), rawPerp));
+
+      return {
+        id: existingGuideId,
+        orientation,
+        posMm,
+        outside,
+        badgeOffsetPx,
+        cursorX: (ev.clientX - stageRect.left) / pxPerMm,
+        cursorY: (ev.clientY - stageRect.top) / pxPerMm,
+      };
+    };
+
+    const initial = computeState(e);
+    if (initial) {
+      setDraggingGuide({
+        id: initial.id,
+        orientation: initial.orientation,
+        posMm: initial.posMm,
+        outside: initial.outside,
+        badgeOffsetPx: initial.badgeOffsetPx,
+      });
+    }
+
+    let lastState = initial;
+
+    const onMove = (ev: PointerEvent) => {
+      const next = computeState(ev);
+      if (!next) return;
+      lastState = next;
+      setCursorPageMm({ x: next.cursorX, y: next.cursorY });
+      setDraggingGuide({
+        id: next.id,
+        orientation: next.orientation,
+        posMm: next.posMm,
+        outside: next.outside,
+        badgeOffsetPx: next.badgeOffsetPx,
+      });
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      setDraggingGuide(null);
+
+      if (!lastState) return;
+      if (existingGuideId) {
+        if (lastState.outside) {
+          onChangeGuides(guides.filter((g) => g.id !== existingGuideId));
+          setSelectedGuideId(null);
+        } else {
+          onChangeGuides(
+            guides.map((g) =>
+              g.id === existingGuideId ? { ...g, posMm: lastState!.posMm } : g,
+            ),
+          );
+          setSelectedGuideId(existingGuideId);
+        }
+      } else if (!lastState.outside) {
+        const created: RulerGuide = {
+          id: crypto.randomUUID(),
+          pageIndex: pageMeta.pageIndex,
+          orientation,
+          posMm: lastState.posMm,
+        };
+        onChangeGuides([...guides, created]);
+        setSelectedGuideId(created.id);
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const addExactGuide = (orientation: GuideOrientation, posMm: number) => {
+    const pageLimit =
+      orientation === 'vertical' ? pageMeta.visualWidthMm : pageMeta.visualHeightMm;
+    if (!Number.isFinite(posMm)) return;
+    const clamped = roundMm(Math.max(0, Math.min(pageLimit, posMm)), 2);
+    const created: RulerGuide = {
+      id: crypto.randomUUID(),
+      pageIndex: pageMeta.pageIndex,
+      orientation,
+      posMm: clamped,
+    };
+    onChangeGuides([...guides, created]);
+    setShowGuides(true);
+    setSelectedFieldId(null);
+    setSelectedGuideId(created.id);
+  };
+
+  const commitInlineGuideEdit = (guide: RulerGuide) => {
+    const parsed = Number.parseFloat(editingGuideValue);
+    if (Number.isFinite(parsed)) {
+      const pageLimit =
+        guide.orientation === 'vertical'
+          ? pageMeta.visualWidthMm
+          : pageMeta.visualHeightMm;
+      const clamped = roundMm(Math.max(0, Math.min(pageLimit, parsed)), 2);
+      onChangeGuides(guides.map((g) => (g.id === guide.id ? { ...g, posMm: clamped } : g)));
+    }
+    setEditingGuideId(null);
+  };
 
   // Pointer drag / resize / rotate handlers
   const startDragField = (e: React.PointerEvent, field: VdpField) => {
     e.stopPropagation();
     setSelectedFieldId(field.id);
+    setSelectedGuideId(null);
+    setEditingGuideId(null);
     const startX = e.clientX;
     const startY = e.clientY;
     const origXMm = field.xMm;
@@ -374,6 +680,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
     if (pageMeta.trimBoxMm) {
       xTargets.push(pageMeta.trimBoxMm.x, pageMeta.trimBoxMm.x + pageMeta.trimBoxMm.width);
       yTargets.push(pageMeta.trimBoxMm.y, pageMeta.trimBoxMm.y + pageMeta.trimBoxMm.height);
+    }
+    if (showGuides) {
+      xTargets.push(...getGuideSnapTargets(guides, field.pageIndex, 'x'));
+      yTargets.push(...getGuideSnapTargets(guides, field.pageIndex, 'y'));
     }
     for (const sib of fields) {
       if (sib.id === field.id || sib.pageIndex !== field.pageIndex) continue;
@@ -446,6 +756,22 @@ export const StepEditor: React.FC<StepEditorProps> = ({
     const origW = field.widthMm;
     const origH = field.heightMm;
 
+    const xTargets: number[] = [pageMeta.visualWidthMm / 2];
+    const yTargets: number[] = [pageMeta.visualHeightMm / 2];
+    if (pageMeta.trimBoxMm) {
+      xTargets.push(pageMeta.trimBoxMm.x, pageMeta.trimBoxMm.x + pageMeta.trimBoxMm.width);
+      yTargets.push(pageMeta.trimBoxMm.y, pageMeta.trimBoxMm.y + pageMeta.trimBoxMm.height);
+    }
+    if (showGuides) {
+      xTargets.push(...getGuideSnapTargets(guides, field.pageIndex, 'x'));
+      yTargets.push(...getGuideSnapTargets(guides, field.pageIndex, 'y'));
+    }
+    for (const sib of fields) {
+      if (sib.id === field.id || sib.pageIndex !== field.pageIndex) continue;
+      xTargets.push(sib.xMm, sib.xMm + sib.widthMm / 2, sib.xMm + sib.widthMm);
+      yTargets.push(sib.yMm, sib.yMm + sib.heightMm / 2, sib.yMm + sib.heightMm);
+    }
+
     const onMove = (ev: PointerEvent) => {
       const dxMm = (ev.clientX - startX) / pxPerMm;
       const dyMm = (ev.clientY - startY) / pxPerMm;
@@ -454,21 +780,57 @@ export const StepEditor: React.FC<StepEditorProps> = ({
       const localDy = dxMm * Math.sin(rad) + dyMm * Math.cos(rad);
 
       const patch: Partial<VdpField> = {};
+      const activeGuides: SnapGuide[] = [];
+
       if (corner === 'se' || corner === 'e') {
-        patch.widthMm = roundMm(Math.max(6, origW + localDx), 2);
+        let nextW = Math.max(6, origW + localDx);
+        if (snapEnabled && !ev.altKey && field.rotation === 0) {
+          let bestDiff = SNAP_THRESHOLD_MM + 1;
+          let snapXPos: number | null = null;
+          for (const target of xTargets) {
+            const diff = target - (field.xMm + nextW);
+            if (Math.abs(diff) < Math.abs(bestDiff)) {
+              bestDiff = diff;
+              snapXPos = target;
+            }
+          }
+          if (Math.abs(bestDiff) <= SNAP_THRESHOLD_MM && snapXPos !== null) {
+            nextW = Math.max(6, nextW + bestDiff);
+            activeGuides.push({ axis: 'x', posMm: snapXPos });
+          }
+        }
+        patch.widthMm = roundMm(nextW, 2);
       }
       if (corner === 'se' || corner === 's') {
-        patch.heightMm = roundMm(Math.max(5, origH + localDy), 2);
+        let nextH = Math.max(5, origH + localDy);
+        if (snapEnabled && !ev.altKey && field.rotation === 0) {
+          let bestDiff = SNAP_THRESHOLD_MM + 1;
+          let snapYPos: number | null = null;
+          for (const target of yTargets) {
+            const diff = target - (field.yMm + nextH);
+            if (Math.abs(diff) < Math.abs(bestDiff)) {
+              bestDiff = diff;
+              snapYPos = target;
+            }
+          }
+          if (Math.abs(bestDiff) <= SNAP_THRESHOLD_MM && snapYPos !== null) {
+            nextH = Math.max(5, nextH + bestDiff);
+            activeGuides.push({ axis: 'y', posMm: snapYPos });
+          }
+        }
+        patch.heightMm = roundMm(nextH, 2);
       }
       if (field.type === 'qrcode' && corner === 'se') {
         const side = Math.max(patch.widthMm ?? origW, patch.heightMm ?? origH);
         patch.widthMm = side;
         patch.heightMm = side;
       }
+      setSnapGuides(activeGuides);
       updateField(field.id, patch);
     };
 
     const onUp = () => {
+      setSnapGuides([]);
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
@@ -504,6 +866,25 @@ export const StepEditor: React.FC<StepEditorProps> = ({
 
   const pageFields = fields.filter((f) => f.pageIndex === pageMeta.pageIndex);
   const otherPages = basePdf.pages.filter((p) => p.pageIndex !== pageMeta.pageIndex);
+
+  // Close guides menu on outside click or Escape
+  useEffect(() => {
+    if (!guidesMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (guidesMenuRef.current && !guidesMenuRef.current.contains(e.target as Node)) {
+        setGuidesMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setGuidesMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [guidesMenuOpen]);
 
   // Close copy layout menu on outside click or Escape
   useEffect(() => {
@@ -574,7 +955,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                     onClick={() => {
                       setCurrentPageIndex(p.pageIndex);
                       setSelectedFieldId(null);
+                      setSelectedGuideId(null);
+                      setEditingGuideId(null);
                       setCopyMenuOpen(false);
+                      setGuidesMenuOpen(false);
                     }}
                     className={`min-h-7 px-2.5 py-1 text-xs font-semibold transition-colors ${
                       pageMeta.pageIndex === p.pageIndex
@@ -798,6 +1182,190 @@ export const StepEditor: React.FC<StepEditorProps> = ({
               <Magnet className="h-3.5 w-3.5" aria-hidden="true" />
               Snap
             </button>
+
+            <button
+              type="button"
+              aria-pressed={showRulers}
+              onClick={() => setShowRulers((v) => !v)}
+              title="Toggle rulers (Shift+R) — drag from rulers to place custom alignment guides"
+              className={`flex min-h-7 items-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors ${
+                showRulers
+                  ? 'border border-cyan-600/40 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300'
+                  : 'border border-transparent text-[var(--text-muted)] hover:bg-[var(--surface-subtle)]'
+              }`}
+            >
+              <Ruler className="h-3.5 w-3.5" aria-hidden="true" />
+              Rulers
+            </button>
+
+            {/* Guides management popover */}
+            <div className="relative" ref={guidesMenuRef}>
+              <button
+                type="button"
+                aria-expanded={guidesMenuOpen}
+                aria-haspopup="dialog"
+                onClick={() => setGuidesMenuOpen((v) => !v)}
+                title="Manage custom alignment guides (Ctrl/Cmd+; to show/hide)"
+                className={`flex min-h-7 items-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors ${
+                  guidesMenuOpen || (showGuides && pageGuides.length > 0)
+                    ? 'border border-cyan-600/40 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300'
+                    : 'border border-transparent text-[var(--text-muted)] hover:bg-[var(--surface-subtle)]'
+                }`}
+              >
+                {guidesLocked ? (
+                  <Lock className="h-3 w-3" aria-hidden="true" />
+                ) : !showGuides ? (
+                  <EyeOff className="h-3 w-3" aria-hidden="true" />
+                ) : null}
+                Guides
+                {pageGuides.length > 0 && (
+                  <span className="rounded bg-cyan-600/15 px-1 font-mono text-[10px] tabular-nums">
+                    {pageGuides.length}
+                  </span>
+                )}
+              </button>
+
+              {guidesMenuOpen && (
+                <div
+                  role="dialog"
+                  aria-label="Custom ruler guides"
+                  className="absolute top-full left-0 z-40 mt-1.5 w-64 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-3 shadow-xl"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
+                    <span className="text-xs font-semibold text-[var(--text)]">
+                      Page {pageMeta.pageIndex + 1} Guides
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                      {pageGuides.length} active
+                    </span>
+                  </div>
+
+                  {/* Quick toggles */}
+                  <div className="mt-2 grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      aria-pressed={showGuides}
+                      onClick={() => setShowGuides((v) => !v)}
+                      className={`flex min-h-7 items-center justify-center gap-1.5 rounded-md border px-2 py-1 text-xs font-semibold transition-colors ${
+                        showGuides
+                          ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                          : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {showGuides ? (
+                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      {showGuides ? 'Visible' : 'Hidden'}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={guidesLocked}
+                      onClick={() => setGuidesLocked((v) => !v)}
+                      className={`flex min-h-7 items-center justify-center gap-1.5 rounded-md border px-2 py-1 text-xs font-semibold transition-colors ${
+                        guidesLocked
+                          ? 'border-[var(--warning-border)] bg-[var(--warning-soft)] text-[var(--warning-text)]'
+                          : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      {guidesLocked ? (
+                        <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                      ) : (
+                        <Unlock className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      {guidesLocked ? 'Locked' : 'Unlocked'}
+                    </button>
+                  </div>
+
+                  {/* Add guide at exact mm */}
+                  <form
+                    className="mt-2.5 border-t border-[var(--border-subtle)] pt-2.5"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const val = Number.parseFloat(newGuidePosInput);
+                      if (Number.isFinite(val)) {
+                        addExactGuide(newGuideOrientation, val);
+                      }
+                    }}
+                  >
+                    <div className="text-[11px] font-medium text-[var(--text-muted)]">
+                      New guide at exact position (mm)
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-1">
+                      <select
+                        aria-label="Guide orientation"
+                        value={newGuideOrientation}
+                        onChange={(e) =>
+                          setNewGuideOrientation(e.target.value as GuideOrientation)
+                        }
+                        className="min-h-7 rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1 text-xs font-medium text-[var(--text)]"
+                      >
+                        <option value="vertical">Vertical (X)</option>
+                        <option value="horizontal">Horizontal (Y)</option>
+                      </select>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min={0}
+                        max={
+                          newGuideOrientation === 'vertical'
+                            ? pageMeta.visualWidthMm
+                            : pageMeta.visualHeightMm
+                        }
+                        aria-label="Guide position in mm"
+                        value={newGuidePosInput}
+                        onChange={(e) => setNewGuidePosInput(e.target.value)}
+                        className="min-h-7 w-16 rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
+                      />
+                      <button
+                        type="submit"
+                        aria-label="Add guide"
+                        className="flex min-h-7 min-w-7 items-center justify-center rounded-md bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)]"
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => addExactGuide('vertical', pageMeta.visualWidthMm / 2)}
+                        className="flex-1 rounded border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                      >
+                        + Center X
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addExactGuide('horizontal', pageMeta.visualHeightMm / 2)}
+                        className="flex-1 rounded border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                      >
+                        + Center Y
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Clear guides */}
+                  {pageGuides.length > 0 && (
+                    <div className="mt-2.5 border-t border-[var(--border-subtle)] pt-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeGuides(
+                            guides.filter((g) => g.pageIndex !== pageMeta.pageIndex),
+                          );
+                          setSelectedGuideId(null);
+                          setEditingGuideId(null);
+                        }}
+                        className="flex min-h-7 w-full items-center justify-center gap-1.5 rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2 py-1 text-xs font-semibold text-[var(--danger)] hover:opacity-90"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        Clear page guides ({pageGuides.length})
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -940,67 +1508,352 @@ export const StepEditor: React.FC<StepEditorProps> = ({
 
       {/* Main Editor Body */}
       <div className="flex flex-1 flex-col lg:flex-row lg:overflow-hidden">
-        {/* Interactive PDF Canvas Workspace */}
-        <div
-          ref={viewportContainerRef}
-          onPointerDown={(e) => {
-            if (e.target === e.currentTarget) setSelectedFieldId(null);
-          }}
-          className="canvas-workspace-bg relative min-h-[360px] flex-1 overflow-auto p-6 sm:p-8"
-        >
-          {/* Page Dimension Readout */}
-          <div className="mb-3 flex justify-center">
-            <span className="rounded border border-[var(--border)] bg-[var(--surface)] px-3 py-1 font-mono text-xs font-medium tabular-nums text-[var(--text-secondary)]">
-              Page {pageMeta.pageIndex + 1}: {pageMeta.visualWidthMm.toFixed(1)} ×{' '}
-              {pageMeta.visualHeightMm.toFixed(1)} mm
-              {pageMeta.trimBoxMm
-                ? ` · Trim ${pageMeta.trimBoxMm.width.toFixed(1)} × ${pageMeta.trimBoxMm.height.toFixed(1)} mm`
-                : ''}
-              {pageSkipped
-                ? ' · SKIPPED IN EXPORT'
-                : activePageSheet
-                  ? ` · Sheet: ${activePageSheet.name}`
-                  : ''}
-              {previewLongest ? ' · LONGEST VALUES CHECK' : ''}
-            </span>
-          </div>
+        {/* Interactive PDF Canvas Workspace with Photoshop-style Rulers */}
+        <div className="relative flex min-h-[360px] flex-1 flex-col overflow-hidden">
+          {showRulers && (
+            <div className="flex shrink-0">
+              {/* Top-left ruler corner unit badge */}
+              <div
+                style={{ width: RULER_SIZE_PX, height: RULER_SIZE_PX }}
+                title="Ruler units: millimetres (mm)"
+                className="flex shrink-0 select-none items-center justify-center border-r border-b border-[var(--border)] bg-[var(--surface-subtle)] font-mono text-[9px] font-semibold text-[var(--text-muted)]"
+              >
+                mm
+              </div>
+              <div ref={topRulerSlotRef} className="min-w-0 flex-1">
+                <RulerTrack
+                  axis="x"
+                  originPx={rulerOrigin.x}
+                  pxPerMm={pxPerMm}
+                  pageSizeMm={pageMeta.visualWidthMm}
+                  cursorMm={cursorPageMm?.x ?? null}
+                  guides={
+                    showGuides
+                      ? pageGuides.filter((g) => g.orientation === 'vertical')
+                      : []
+                  }
+                  activeGuideId={selectedGuideId}
+                  draggingMarkerMm={
+                    draggingGuide?.orientation === 'vertical' && !draggingGuide.outside
+                      ? draggingGuide.posMm
+                      : null
+                  }
+                  locked={guidesLocked}
+                  onStartCreateGuide={(orientation, e) => startDragGuide(orientation, null, e)}
+                />
+              </div>
+            </div>
+          )}
 
-          {/* Centered Page Stage — always white for accurate CMYK ink proofing */}
-          <div className="flex justify-center">
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            {showRulers && (
+              <div ref={leftRulerSlotRef} className="shrink-0">
+                <RulerTrack
+                  axis="y"
+                  originPx={rulerOrigin.y}
+                  pxPerMm={pxPerMm}
+                  pageSizeMm={pageMeta.visualHeightMm}
+                  cursorMm={cursorPageMm?.y ?? null}
+                  guides={
+                    showGuides
+                      ? pageGuides.filter((g) => g.orientation === 'horizontal')
+                      : []
+                  }
+                  activeGuideId={selectedGuideId}
+                  draggingMarkerMm={
+                    draggingGuide?.orientation === 'horizontal' && !draggingGuide.outside
+                      ? draggingGuide.posMm
+                      : null
+                  }
+                  locked={guidesLocked}
+                  onStartCreateGuide={(orientation, e) => startDragGuide(orientation, null, e)}
+                />
+              </div>
+            )}
+
             <div
-              className="relative select-none bg-white shadow-xl ring-1 ring-slate-400/60"
-              style={{ width: pageCssWidth, height: pageCssHeight }}
+              ref={viewportContainerRef}
+              onPointerMove={(e) => {
+                if (!showRulers) return;
+                const stageRect = pageStageRef.current?.getBoundingClientRect();
+                if (!stageRect) return;
+                setCursorPageMm({
+                  x: (e.clientX - stageRect.left) / pxPerMm,
+                  y: (e.clientY - stageRect.top) / pxPerMm,
+                });
+              }}
+              onPointerLeave={() => {
+                if (!draggingGuide) setCursorPageMm(null);
+              }}
+              onPointerDown={(e) => {
+                if (e.target === e.currentTarget) {
+                  setSelectedFieldId(null);
+                  setSelectedGuideId(null);
+                  setEditingGuideId(null);
+                }
+              }}
+              className="canvas-workspace-bg relative flex-1 overflow-auto p-6 sm:p-8"
             >
-              {/* Untouched pdf.js visual preview canvas */}
-              <canvas ref={canvasRef} className="pointer-events-none block" />
+              {/* Page Dimension Readout */}
+              <div className="mb-3 flex justify-center">
+                <span className="rounded border border-[var(--border)] bg-[var(--surface)] px-3 py-1 font-mono text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+                  Page {pageMeta.pageIndex + 1}: {pageMeta.visualWidthMm.toFixed(1)} ×{' '}
+                  {pageMeta.visualHeightMm.toFixed(1)} mm
+                  {pageMeta.trimBoxMm
+                    ? ` · Trim ${pageMeta.trimBoxMm.width.toFixed(1)} × ${pageMeta.trimBoxMm.height.toFixed(1)} mm`
+                    : ''}
+                  {pageSkipped
+                    ? ' · SKIPPED IN EXPORT'
+                    : activePageSheet
+                      ? ` · Sheet: ${activePageSheet.name}`
+                      : ''}
+                  {previewLongest ? ' · LONGEST VALUES CHECK' : ''}
+                </span>
+              </div>
 
-              {/* BleedBox guide overlay */}
-              {showBleedBox && pageMeta.bleedBoxMm && (
+              {/* Centered Page Stage — always white for accurate CMYK ink proofing */}
+              <div className="flex justify-center">
                 <div
-                  className="pointer-events-none absolute border border-dashed border-fuchsia-500/85"
-                  style={{
-                    left: pageMeta.bleedBoxMm.x * pxPerMm,
-                    top: pageMeta.bleedBoxMm.y * pxPerMm,
-                    width: pageMeta.bleedBoxMm.width * pxPerMm,
-                    height: pageMeta.bleedBoxMm.height * pxPerMm,
+                  ref={pageStageRef}
+                  onPointerDown={(e) => {
+                    if (e.target === e.currentTarget) {
+                      setSelectedFieldId(null);
+                      setSelectedGuideId(null);
+                      setEditingGuideId(null);
+                    }
                   }}
-                />
-              )}
+                  className="relative select-none bg-white shadow-xl ring-1 ring-slate-400/60"
+                  style={{ width: pageCssWidth, height: pageCssHeight }}
+                >
+                  {/* Untouched pdf.js visual preview canvas */}
+                  <canvas ref={canvasRef} className="pointer-events-none block" />
 
-              {/* TrimBox guide overlay */}
-              {showTrimBox && pageMeta.trimBoxMm && (
-                <div
-                  className="pointer-events-none absolute border border-dashed border-cyan-500/90"
-                  style={{
-                    left: pageMeta.trimBoxMm.x * pxPerMm,
-                    top: pageMeta.trimBoxMm.y * pxPerMm,
-                    width: pageMeta.trimBoxMm.width * pxPerMm,
-                    height: pageMeta.trimBoxMm.height * pxPerMm,
-                  }}
-                />
-              )}
+                  {/* BleedBox guide overlay */}
+                  {showBleedBox && pageMeta.bleedBoxMm && (
+                    <div
+                      className="pointer-events-none absolute border border-dashed border-fuchsia-500/85"
+                      style={{
+                        left: pageMeta.bleedBoxMm.x * pxPerMm,
+                        top: pageMeta.bleedBoxMm.y * pxPerMm,
+                        width: pageMeta.bleedBoxMm.width * pxPerMm,
+                        height: pageMeta.bleedBoxMm.height * pxPerMm,
+                      }}
+                    />
+                  )}
 
-              {/* Dynamic Snap-to-Align Guides */}
+                  {/* TrimBox guide overlay */}
+                  {showTrimBox && pageMeta.trimBoxMm && (
+                    <div
+                      className="pointer-events-none absolute border border-dashed border-cyan-500/90"
+                      style={{
+                        left: pageMeta.trimBoxMm.x * pxPerMm,
+                        top: pageMeta.trimBoxMm.y * pxPerMm,
+                        width: pageMeta.trimBoxMm.width * pxPerMm,
+                        height: pageMeta.trimBoxMm.height * pxPerMm,
+                      }}
+                    />
+                  )}
+
+                  {/* User-placed Custom Ruler Guides */}
+                  {showGuides &&
+                    pageGuides.map((guide) => {
+                      if (draggingGuide?.id === guide.id) return null;
+                      const isVertical = guide.orientation === 'vertical';
+                      const isSelected = selectedGuideId === guide.id;
+                      const isEditing = editingGuideId === guide.id;
+                      const isSnapped = snapGuides.some(
+                        (sg) =>
+                          sg.axis === (isVertical ? 'x' : 'y') &&
+                          Math.abs(sg.posMm - guide.posMm) < 0.01,
+                      );
+                      const posPx = guide.posMm * pxPerMm;
+
+                      return (
+                        <div
+                          key={guide.id}
+                          role="button"
+                          tabIndex={guidesLocked ? -1 : 0}
+                          aria-label={`${isVertical ? 'Vertical' : 'Horizontal'} guide at ${guide.posMm.toFixed(1)} mm`}
+                          title={
+                            guidesLocked
+                              ? `${isVertical ? 'X' : 'Y'}: ${guide.posMm.toFixed(1)} mm (locked)`
+                              : `${isVertical ? 'X' : 'Y'}: ${guide.posMm.toFixed(1)} mm — drag to move (Shift for 1 mm), drag off page to remove, double-click to edit`
+                          }
+                          onPointerDown={(e) => {
+                            if (guidesLocked || e.button !== 0) return;
+                            startDragGuide(guide.orientation, guide.id, e);
+                          }}
+                          onDoubleClick={(e) => {
+                            if (guidesLocked) return;
+                            e.stopPropagation();
+                            setSelectedGuideId(guide.id);
+                            setSelectedFieldId(null);
+                            setEditingGuideId(guide.id);
+                            setEditingGuideValue(String(roundMm(guide.posMm, 2)));
+                          }}
+                          style={
+                            isVertical
+                              ? { left: posPx - 4, top: 0, bottom: 0, width: 9 }
+                              : { top: posPx - 4, left: 0, right: 0, height: 9 }
+                          }
+                          className={`group absolute z-[15] ${
+                            guidesLocked
+                              ? 'pointer-events-none'
+                              : isVertical
+                                ? 'cursor-ew-resize'
+                                : 'cursor-ns-resize'
+                          }`}
+                        >
+                          {/* Crisp 1px guide line */}
+                          <div
+                            className={`absolute transition-colors ${
+                              isVertical
+                                ? 'top-0 bottom-0 left-[4px] w-px'
+                                : 'right-0 left-0 top-[4px] h-px'
+                            } ${
+                              isSnapped
+                                ? 'bg-indigo-500 shadow-[0_0_4px_rgba(99,102,241,0.85)]'
+                                : isSelected
+                                  ? 'bg-sky-500 shadow-[0_0_3px_rgba(14,165,233,0.7)]'
+                                  : 'bg-cyan-500/90 group-hover:bg-sky-400'
+                            }`}
+                          />
+
+                          {/* Selected coordinate pill & inline numeric editor */}
+                          {(isSelected || isEditing) && !guidesLocked && (
+                            <div
+                              onPointerDown={(e) => e.stopPropagation()}
+                              style={
+                                isVertical
+                                  ? { left: 8, top: 6 }
+                                  : { left: 6, top: 8 }
+                              }
+                              className="absolute z-30 flex items-center gap-1 rounded bg-sky-700 px-1.5 py-0.5 font-mono text-[10px] font-semibold whitespace-nowrap text-white shadow"
+                            >
+                              {isEditing ? (
+                                <form
+                                  className="flex items-center gap-1"
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    commitInlineGuideEdit(guide);
+                                  }}
+                                >
+                                  <span>{isVertical ? 'X:' : 'Y:'}</span>
+                                  <input
+                                    type="number"
+                                    step="0.5"
+                                    autoFocus
+                                    value={editingGuideValue}
+                                    onChange={(e) => setEditingGuideValue(e.target.value)}
+                                    onBlur={() => commitInlineGuideEdit(guide)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Escape') {
+                                        e.stopPropagation();
+                                        setEditingGuideId(null);
+                                      }
+                                    }}
+                                    className="w-12 rounded bg-white px-1 py-0 text-[10px] font-bold text-slate-900 outline-none"
+                                  />
+                                  <span>mm</span>
+                                </form>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingGuideId(guide.id);
+                                      setEditingGuideValue(String(roundMm(guide.posMm, 2)));
+                                    }}
+                                    title="Click to enter exact position"
+                                    className="cursor-text hover:underline"
+                                  >
+                                    {isVertical ? 'X' : 'Y'}: {guide.posMm.toFixed(1)} mm
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label="Remove guide"
+                                    title="Remove guide"
+                                    onClick={() => {
+                                      onChangeGuides(guides.filter((g) => g.id !== guide.id));
+                                      setSelectedGuideId(null);
+                                    }}
+                                    className="ml-0.5 rounded p-0.5 hover:bg-white/20"
+                                  >
+                                    <X className="h-2.5 w-2.5" aria-hidden="true" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                  {/* Active Dragging Guide Preview */}
+                  {draggingGuide && (
+                    <div
+                      className="pointer-events-none absolute inset-0 z-40"
+                      aria-hidden="true"
+                    >
+                      {draggingGuide.orientation === 'vertical' ? (
+                        <div
+                          className={`absolute top-0 bottom-0 ${
+                            draggingGuide.outside
+                              ? 'w-0 border-l border-dashed border-rose-500'
+                              : 'w-px bg-sky-500 shadow-[0_0_5px_rgba(14,165,233,0.85)]'
+                          }`}
+                          style={{
+                            left: Math.max(
+                              0,
+                              Math.min(pageCssWidth, draggingGuide.posMm * pxPerMm),
+                            ),
+                          }}
+                        >
+                          <div
+                            style={{ top: draggingGuide.badgeOffsetPx }}
+                            className={`absolute left-2 -translate-y-1/2 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold whitespace-nowrap text-white shadow ${
+                              draggingGuide.outside ? 'bg-rose-600' : 'bg-sky-700'
+                            }`}
+                          >
+                            {draggingGuide.outside
+                              ? draggingGuide.id
+                                ? 'Release to remove'
+                                : 'Drag onto page'
+                              : `X: ${draggingGuide.posMm.toFixed(1)} mm`}
+                          </div>
+                        </div>
+                      ) : (
+                        <div
+                          className={`absolute right-0 left-0 ${
+                            draggingGuide.outside
+                              ? 'h-0 border-t border-dashed border-rose-500'
+                              : 'h-px bg-sky-500 shadow-[0_0_5px_rgba(14,165,233,0.85)]'
+                          }`}
+                          style={{
+                            top: Math.max(
+                              0,
+                              Math.min(pageCssHeight, draggingGuide.posMm * pxPerMm),
+                            ),
+                          }}
+                        >
+                          <div
+                            style={{ left: draggingGuide.badgeOffsetPx }}
+                            className={`absolute top-2 -translate-x-1/2 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold whitespace-nowrap text-white shadow ${
+                              draggingGuide.outside ? 'bg-rose-600' : 'bg-sky-700'
+                            }`}
+                          >
+                            {draggingGuide.outside
+                              ? draggingGuide.id
+                                ? 'Release to remove'
+                                : 'Drag onto page'
+                              : `Y: ${draggingGuide.posMm.toFixed(1)} mm`}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Dynamic Snap-to-Align Guides */}
               {snapGuides.map((g, idx) =>
                 g.axis === 'x' ? (
                   <div
@@ -1185,8 +2038,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
             </div>
           </div>
 
-          <div className="mt-4 text-center text-xs text-[var(--text-muted)]">
-            Arrow keys nudge 0.5 mm (Shift + Arrow = 2 mm) · Hold Alt while dragging to bypass snap · Ctrl/Cmd+D duplicates · Esc deselects
+              <div className="mt-4 text-center text-xs text-[var(--text-muted)]">
+                Drag from rulers to add guides · Drag guide off page to remove · Shift+R rulers · Ctrl/Cmd+; guides · Arrow keys nudge 0.5 mm (Shift = 2 mm) · Hold Alt to bypass snap
+              </div>
+            </div>
           </div>
         </div>
 

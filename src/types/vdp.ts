@@ -204,6 +204,16 @@ export interface ExportSettings {
   fileNamePrefix: string;
 }
 
+export type GuideOrientation = 'horizontal' | 'vertical';
+
+export interface RulerGuide {
+  id: string;
+  pageIndex: number;
+  orientation: GuideOrientation;
+  /** Position in mm from the top-left of the page's visual CropBox (Y for horizontal, X for vertical). */
+  posMm: number;
+}
+
 export interface VdpPreset {
   version: 1;
   id: string;
@@ -214,6 +224,7 @@ export interface VdpPreset {
   numberingRules: NumberingRule[];
   exportSettings: ExportSettings;
   pageSheetAssignments?: PageSheetAssignments;
+  guides?: RulerGuide[];
 }
 
 export type WorkflowStep = 1 | 2 | 3 | 4;

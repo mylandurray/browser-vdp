@@ -11,6 +11,7 @@ import {
   type LoadedPdf,
   type NumberingRule,
   type PageSheetAssignments,
+  type RulerGuide,
   type SpreadsheetData,
   type VdpField,
   type VdpPreset,
@@ -106,6 +107,7 @@ export const App: React.FC = () => {
   const [dataError, setDataError] = useState<string | null>(null);
   const [numberingRules, setNumberingRules] = useState<NumberingRule[]>([]);
   const [fields, setFields] = useState<VdpField[]>([]);
+  const [guides, setGuides] = useState<RulerGuide[]>([]);
   const [customFonts, setCustomFonts] = useState<CustomFontAsset[]>([]);
   const [exportSettings, setExportSettings] = useState<ExportSettings>(DEFAULT_EXPORT_SETTINGS);
 
@@ -215,10 +217,15 @@ export const App: React.FC = () => {
       setPdfJsDoc(jsDoc);
       setBleedApplied(false);
       setBleedWarnings([]);
-      // Clamp existing field page assignments if new PDF has fewer pages
+      // Clamp existing field & guide page assignments if new PDF has fewer pages
       setFields((prev) =>
         prev.map((f) =>
           f.pageIndex >= loaded.pageCount ? { ...f, pageIndex: loaded.pageCount - 1 } : f,
+        ),
+      );
+      setGuides((prev) =>
+        prev.map((g) =>
+          g.pageIndex >= loaded.pageCount ? { ...g, pageIndex: loaded.pageCount - 1 } : g,
         ),
       );
       if (spreadsheet && spreadsheet.sheets.length > 1 && loaded.pageCount > 1) {
@@ -426,6 +433,7 @@ export const App: React.FC = () => {
       setPageSheetAssignments({});
       setNumberingRules([sampleRule]);
       setFields(sampleFields);
+      setGuides([]);
       setExportSettings((prev) => ({
         ...prev,
         fileNamePrefix: 'sample-event-passes',
@@ -503,6 +511,7 @@ export const App: React.FC = () => {
       exportSettings,
       basePdf?.fileName,
       pageSheetAssignments,
+      guides,
     );
     const updated = saveRecentPreset(preset);
     setRecentPresets(updated);
@@ -522,6 +531,12 @@ export const App: React.FC = () => {
       pageIndex: basePdf ? Math.min(f.pageIndex, maxPage) : f.pageIndex,
     }));
     setFields(mappedFields);
+    setGuides(
+      (preset.guides ?? []).map((g) => ({
+        ...g,
+        pageIndex: basePdf ? Math.min(g.pageIndex, maxPage) : g.pageIndex,
+      })),
+    );
     setNumberingRules(preset.numberingRules ?? []);
     if (preset.exportSettings) {
       setExportSettings(preset.exportSettings);
@@ -733,8 +748,10 @@ export const App: React.FC = () => {
             numberingRules={numberingRules}
             pageSheetAssignments={pageSheetAssignments}
             fields={fields}
+            guides={guides}
             customFonts={customFonts}
             onChangeFields={setFields}
+            onChangeGuides={setGuides}
             onDeleteField={handleDeleteField}
             onCopyPageLayout={handleCopyPageLayout}
             onUploadCustomFont={handleUploadCustomFont}

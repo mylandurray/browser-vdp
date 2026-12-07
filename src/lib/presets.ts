@@ -3,6 +3,7 @@ import {
   type ExportSettings,
   type NumberingRule,
   type PageSheetAssignments,
+  type RulerGuide,
   type VdpField,
   type VdpPreset,
 } from '../types/vdp';
@@ -17,6 +18,7 @@ export function createPresetObject(
   exportSettings: ExportSettings,
   basePdfName?: string,
   pageSheetAssignments?: PageSheetAssignments,
+  guides?: RulerGuide[],
 ): VdpPreset {
   return {
     version: 1,
@@ -28,6 +30,7 @@ export function createPresetObject(
     numberingRules,
     exportSettings,
     pageSheetAssignments,
+    ...(guides && guides.length > 0 ? { guides } : {}),
   };
 }
 
@@ -60,6 +63,17 @@ export function parsePresetJson(raw: string): VdpPreset {
           : DEFAULT_EXPORT_SETTINGS.fileNamePrefix,
     },
     pageSheetAssignments: parsed.pageSheetAssignments,
+    guides: Array.isArray(parsed.guides)
+      ? parsed.guides.filter(
+          (g): g is RulerGuide =>
+            Boolean(g) &&
+            typeof g.id === 'string' &&
+            typeof g.pageIndex === 'number' &&
+            (g.orientation === 'horizontal' || g.orientation === 'vertical') &&
+            typeof g.posMm === 'number' &&
+            Number.isFinite(g.posMm),
+        )
+      : undefined,
   };
 }
 
