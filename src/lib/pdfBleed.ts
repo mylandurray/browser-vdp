@@ -30,17 +30,29 @@ import {
   type PDFRef,
 } from 'pdf-lib';
 import type { BleedOptions, LoadedPdf, PdfPageMeta } from '../types/vdp';
+import {
+  findCropMarks,
+  findCropMarksFromLines,
+  findRasterCropMarks,
+  type BoxRect,
+  type CropMarkDiag,
+  type CropMarkResult,
+  type RasterCropMarksCallback,
+} from './cropMarks';
+
+export {
+  findCropMarks,
+  findCropMarksFromLines,
+  findRasterCropMarks,
+  type BoxRect,
+  type CropMarkDiag,
+  type CropMarkResult,
+  type RasterCropMarksCallback,
+};
 
 const MM = 72 / 25.4;
 
 type Matrix6 = [number, number, number, number, number, number];
-
-interface BoxRect {
-  x0: number;
-  y0: number;
-  x1: number;
-  y1: number;
-}
 
 function mul(m1: Matrix6, m2: Matrix6): Matrix6 {
   const [a1, b1, c1, d1, e1, f1] = m1;
@@ -178,9 +190,31 @@ export function validateBleedOptions(opts: BleedOptions): void {
   }
 }
 
+export type TrimSource =
+  | 'set by hand'
+  | 'crop marks'
+  | 'rasterised crop marks'
+  | 'TrimBox'
+  | 'page size';
+
+export interface BleedPageInfo {
+  from: TrimSource;
+  wMm: number;
+  hMm: number;
+}
+
 export interface BleedResult {
   bytes: Uint8Array;
   warnings: string[];
+  pages: BleedPageInfo[];
+}
+
+export interface AddBleedExtraOptions {
+  /**
+   * Optional raster crop-mark scanner callback. Called only when a page has
+   * no TrimBox, no custom trim size, and no vector crop marks were found.
+   */
+  rasterCropMarks?: RasterCropMarksCallback;
 }
 
 interface PageSourceEntry {
@@ -189,6 +223,7 @@ interface PageSourceEntry {
   base: Matrix6;
   W: number;
   H: number;
+  from: TrimSource;
   group?: ReturnType<PDFObjectCopier['copy']>;
 }
 
@@ -196,7 +231,11 @@ interface PageSourceEntry {
  * Add vector bleed (mirrored or edge-stretched) and optional registration-black
  * crop marks to every page of a PDF, setting exact TrimBox and BleedBox.
  */
-export async function addBleedToPdf(srcBytes: Uint8Array, opts: BleedOptions): Promise<BleedResult> {
+export async function addBleedToPdf(
+  srcBytes: Uint8Array,
+  opts: BleedOptions,
+  extra?: AddBleedExtraOptions,
+): Promise<BleedResult> {
   validateBleedOptions(opts);
   const N = (s: string) => PDFName.of(s);
 
@@ -246,7 +285,8 @@ export async function addBleedToPdf(srcBytes: Uint8Array, opts: BleedOptions): P
   const srcPages = src.getPages();
   const sources: PageSourceEntry[] = [];
 
-  srcPages.forEach((p: PDFPage, idx: number) => {
+  for (let idx = 0; idx < srcPages.length; idx++) {
+    const p: PDFPage = srcPages[idx];
     const pn = srcPages.length > 1 ? `Page ${idx + 1}: ` : '';
     const node = p.node;
 
@@ -261,9 +301,13 @@ export async function addBleedToPdf(srcBytes: Uint8Array, opts: BleedOptions): P
 
     const rawTrim = Boolean(node.get(N('TrimBox')));
     const hasTrim = rawTrim && !same(box, media);
+    const noTrim = rawTrim ? 'the TrimBox is the same as the page (no trim set)' : 'no TrimBox';
     const rot = p.getRotation().angle || 0;
     const quarter = (((rot % 180) + 180) % 180) === 90;
+    let found: CropMarkResult | null = null;
+    let foundRaster = false;
     let keep = false;
+    const diag: CropMarkDiag = {};
 
     if (custom) {
       const [w, h] = quarter ? [custom.h, custom.w] : [custom.w, custom.h];
@@ -272,13 +316,54 @@ export async function addBleedToPdf(srcBytes: Uint8Array, opts: BleedOptions): P
       box = { x0: cx - w / 2, x1: cx + w / 2, y0: cy - h / 2, y1: cy + h / 2 };
       warn(`${pn}trim set manually to ${fmtMm(custom.w)} × ${fmtMm(custom.h)} mm, centred.`);
     } else if (!hasTrim) {
-      const tw = box.x1 - box.x0;
-      const th = box.y1 - box.y0;
-      const guess = looksLikeBleed(tw / MM, th / MM);
-      if (guess) {
+      try {
+        found = findCropMarks(p, media, diag);
+      } catch {
+        found = null;
+        diag.reason = 'unreadable';
+      }
+      if (!found && diag.reason !== 'ambiguous' && typeof extra?.rasterCropMarks === 'function') {
+        const rDiag: CropMarkDiag = {};
+        try {
+          found = await extra.rasterCropMarks(idx, media, rDiag);
+        } catch {
+          found = null;
+        }
+        if (found) {
+          foundRaster = true;
+        } else if (rDiag.reason && !diag.reason) {
+          diag.reason = rDiag.reason;
+        }
+      }
+      if (found) {
+        box = { x0: found.x0, y0: found.y0, x1: found.x1, y1: found.y1 };
+        const srcLabel = foundRaster ? 'rasterised crop marks' : 'the crop marks';
         warn(
-          `${pn}no TrimBox found; page size (${fmtMm(tw)} × ${fmtMm(th)} mm) looks like ${guess} already — verify or set a custom trim size.`,
+          `${pn}${noTrim}; trim of ${fmtMm(box.x1 - box.x0)} × ${fmtMm(box.y1 - box.y0)} mm found from ${srcLabel} on the page` +
+            (found.score < 8 ? ` (${found.score} of 8 marks).` : '.'),
         );
+      } else {
+        const tw = box.x1 - box.x0;
+        const th = box.y1 - box.y0;
+        const guess = looksLikeBleed(tw / MM, th / MM);
+        const why =
+          diag.reason === 'complex'
+            ? `${noTrim}, and the page is too complex to check for crop marks`
+            : diag.reason === 'unreadable'
+              ? `${noTrim}, and the page content couldn't be read to check for crop marks`
+              : diag.reason === 'ambiguous'
+                ? `${noTrim}, and found more than one possible set of crop marks (set a custom trim size)`
+                : null;
+        if (why) {
+          warn(
+            `${pn}${why}, so the page size (${fmtMm(tw)} × ${fmtMm(th)} mm) is used as the trim.` +
+              (guess ? ` It looks like ${guess} already — verify or set a custom trim size.` : ''),
+          );
+        } else if (guess) {
+          warn(
+            `${pn}no TrimBox or crop marks found; page size (${fmtMm(tw)} × ${fmtMm(th)} mm) looks like ${guess} already — verify or set a custom trim size.`,
+          );
+        }
       }
     } else {
       const bl = normRect(p.getBleedBox());
@@ -348,6 +433,15 @@ export async function addBleedToPdf(srcBytes: Uint8Array, opts: BleedOptions): P
     const tw = box.x1 - box.x0;
     const th = box.y1 - box.y0;
     const groupRaw = node.get(N('Group'));
+    const from: TrimSource = custom
+      ? 'set by hand'
+      : found
+        ? foundRaster
+          ? 'rasterised crop marks'
+          : 'crop marks'
+        : hasTrim
+          ? 'TrimBox'
+          : 'page size';
 
     sources.push({
       ref,
@@ -355,9 +449,10 @@ export async function addBleedToPdf(srcBytes: Uint8Array, opts: BleedOptions): P
       base: visualMatrix(box, rot),
       W: quarter ? th : tw,
       H: quarter ? tw : th,
+      from,
       group: groupRaw ? copier.copy(groupRaw) : undefined,
     });
-  });
+  }
 
   // Registration colour space (Separation /All -> prints on every plate)
   let regCS: PDFRef | null = null;
@@ -461,5 +556,10 @@ export async function addBleedToPdf(srcBytes: Uint8Array, opts: BleedOptions): P
   }
 
   const bytes = await out.save({ useObjectStreams: true });
-  return { bytes, warnings };
+  const pages: BleedPageInfo[] = sources.map((s) => ({
+    from: s.from,
+    wMm: s.W / MM,
+    hMm: s.H / MM,
+  }));
+  return { bytes, warnings, pages };
 }

@@ -16,7 +16,12 @@ import {
   type VdpPreset,
   type WorkflowStep,
 } from './types/vdp';
-import { inspectBasePdfBytes, loadAndMergePdfs, openPdfJsDocument } from './lib/pdfLoader';
+import {
+  createPdfRasterCropMarkScanner,
+  inspectBasePdfBytes,
+  loadAndMergePdfs,
+  openPdfJsDocument,
+} from './lib/pdfLoader';
 import { addBleedToPdf } from './lib/pdfBleed';
 import { copyPageLayout, type CopyLayoutMode } from './lib/layoutCopy';
 import {
@@ -239,7 +244,15 @@ export const App: React.FC = () => {
     setPdfError(null);
     setBleedBusy(true);
     try {
-      const result = await addBleedToPdf(sourcePdf.bytes, bleedOptions);
+      const scanner = createPdfRasterCropMarkScanner(sourcePdf.bytes);
+      let result: Awaited<ReturnType<typeof addBleedToPdf>>;
+      try {
+        result = await addBleedToPdf(sourcePdf.bytes, bleedOptions, {
+          rasterCropMarks: scanner.scan,
+        });
+      } finally {
+        scanner.close();
+      }
       const inspected = await inspectBasePdfBytes(result.bytes, sourcePdf.fileName);
       inspected.pages = inspected.pages.map((p, idx) => ({
         ...p,

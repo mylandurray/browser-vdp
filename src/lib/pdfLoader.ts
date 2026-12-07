@@ -3,6 +3,12 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { LoadedPdf } from '../types/vdp';
 import { inspectBasePdfBytes } from './pdfInspect';
+import {
+  findRasterCropMarks,
+  type BoxRect,
+  type CropMarkDiag,
+  type CropMarkResult,
+} from './cropMarks';
 
 export { inspectBasePdfBytes };
 
@@ -111,4 +117,71 @@ export async function renderPdfJsPageToCanvas(
   }).promise;
 
   return { cssWidth: viewport.width, cssHeight: viewport.height };
+}
+
+/**
+ * Raster crop-mark scanner for PDFs: lazily opens the PDF via pdf.js and renders
+ * pages onto an offscreen canvas (at up to 240 dpi / 2400 px max dimension) to
+ * detect rasterised crop marks when TrimBox and vector crop marks are absent.
+ */
+export function createPdfRasterCropMarkScanner(bytes: Uint8Array): {
+  scan: (pageIndex: number, media: BoxRect, diag: CropMarkDiag) => Promise<CropMarkResult | null>;
+  close: () => void;
+} {
+  let docPromise: Promise<pdfjsLib.PDFDocumentProxy> | null = null;
+  let docInstance: pdfjsLib.PDFDocumentProxy | null = null;
+
+  async function scan(
+    pageIndex: number,
+    media: BoxRect,
+    diag: CropMarkDiag,
+  ): Promise<CropMarkResult | null> {
+    if (typeof document === 'undefined') return null;
+    if (!docPromise) {
+      docPromise = openPdfJsDocument(bytes).then((d) => {
+        docInstance = d;
+        return d;
+      });
+    }
+    const d = await docPromise;
+    const page = await d.getPage(pageIndex + 1);
+    try {
+      const w = media.x1 - media.x0;
+      const h = media.y1 - media.y0;
+      const scale = Math.min(240 / 72, 2400 / Math.max(w, h));
+      const vp = page.getViewport({ scale, rotation: 0 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(vp.width));
+      canvas.height = Math.max(1, Math.round(vp.height));
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({
+        canvasContext: ctx,
+        viewport: vp,
+        canvas,
+        intent: 'print',
+      }).promise;
+      const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      const vb = vp.viewBox;
+      const viewBox: BoxRect =
+        vb && vb.length === 4 ? { x0: vb[0], y0: vb[1], x1: vb[2], y1: vb[3] } : media;
+      return findRasterCropMarks(px, canvas.width, canvas.height, media, diag, viewBox);
+    } finally {
+      page.cleanup();
+    }
+  }
+
+  function close() {
+    if (docInstance) {
+      void docInstance.destroy();
+      docInstance = null;
+    } else if (docPromise) {
+      void docPromise.then((d) => d.destroy()).catch(() => {});
+    }
+    docPromise = null;
+  }
+
+  return { scan, close };
 }
