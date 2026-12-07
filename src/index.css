@@ -1,16 +1,104 @@
 @import "tailwindcss";
 
+:root {
+  color-scheme: light dark;
+  --bg: #f5f5f2;
+  --surface: #ffffff;
+  --surface-subtle: #efefe9;
+  --surface-hover: #e8e8e0;
+  --border: #d5d5cc;
+  --border-subtle: #e6e6de;
+  --text: #141413;
+  --text-secondary: #3f3f3a;
+  --text-muted: #57574f;
+  --accent: #3730a3;
+  --accent-hover: #312e81;
+  --accent-soft: #e0e7ff;
+  --accent-border: #a5b4fc;
+  --accent-text: #312e81;
+  --ring: #3730a3;
+  --danger: #b91c1c;
+  --danger-soft: #fef2f2;
+  --danger-border: #fecaca;
+  --warning-text: #92400e;
+  --warning-soft: #fffbeb;
+  --warning-border: #fcd34d;
+  --success: #047857;
+  --success-hover: #065f46;
+  --success-soft: #ecfdf5;
+  --success-border: #a7f3d0;
+  --canvas-bg: #e5e7eb;
+  --canvas-dot: #c3c8d1;
+  --scroll-thumb: #c4c4bc;
+  --scroll-thumb-hover: #8f8f86;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #111214;
+    --surface: #181a1e;
+    --surface-subtle: #202329;
+    --surface-hover: #2a2e37;
+    --border: #3f4654;
+    --border-subtle: #2b303b;
+    --text: #f3f4f6;
+    --text-secondary: #d8dce4;
+    --text-muted: #b2b8c6;
+    --accent: #6366f1;
+    --accent-hover: #818cf8;
+    --accent-soft: #262952;
+    --accent-border: #6366f1;
+    --accent-text: #c7d2fe;
+    --ring: #818cf8;
+    --danger: #f87171;
+    --danger-soft: #3b181c;
+    --danger-border: #991b1b;
+    --warning-text: #fde68a;
+    --warning-soft: #382a10;
+    --warning-border: #b45309;
+    --success: #34d399;
+    --success-hover: #10b981;
+    --success-soft: #0f2f26;
+    --success-border: #059669;
+    --canvas-bg: #14161a;
+    --canvas-dot: #2b303a;
+    --scroll-thumb: #464c5a;
+    --scroll-thumb-hover: #646c7e;
+  }
+}
+
 @layer base {
   html, body, #root {
     height: 100%;
     margin: 0;
+    background-color: var(--bg);
+    color: var(--text);
+  }
+
+  button,
+  [role="button"],
+  a[href],
+  input,
+  select,
+  textarea {
+    accent-color: var(--accent);
+  }
+
+  button:focus-visible,
+  [role="button"]:focus-visible,
+  a[href]:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
 }
 
-/* Subtle dot-grid background for the PDF canvas workspace */
+/* Subtle dot-grid drafting board background for the PDF canvas workspace */
 .canvas-workspace-bg {
-  background-color: #e8ecf1;
-  background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+  background-color: var(--canvas-bg);
+  background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
   background-size: 16px 16px;
 }
 
@@ -23,9 +111,18 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: var(--scroll-thumb);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: var(--scroll-thumb-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

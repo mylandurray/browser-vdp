@@ -84,21 +84,27 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
   };
 
   return (
-    <aside className="flex h-full w-80 shrink-0 flex-col border-l border-slate-200 bg-white">
+    <aside
+      aria-label="Field inspector"
+      className="flex w-full flex-col border-t border-[var(--border)] bg-[var(--surface)] lg:h-full lg:w-80 lg:shrink-0 lg:border-t-0 lg:border-l"
+    >
       {/* Missing column warning banner */}
       {missingPlaceholders.length > 0 && (
-        <div className="border-b border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">
-          <div className="flex items-center gap-1.5 font-bold">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-            Missing Data Columns Detected
+        <div
+          role="alert"
+          className="border-b border-[var(--warning-border)] bg-[var(--warning-soft)] p-3 text-xs text-[var(--warning-text)]"
+        >
+          <div className="flex items-center gap-1.5 font-semibold">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            Missing data columns detected
           </div>
-          <ul className="mt-1 space-y-0.5 pl-5 list-disc">
+          <ul className="mt-1 list-disc space-y-0.5 pl-5">
             {missingPlaceholders.map((m) => (
               <li key={m.fieldId}>
                 <button
                   type="button"
                   onClick={() => onSelectField(m.fieldId)}
-                  className="font-semibold underline hover:text-amber-700"
+                  className="font-semibold underline hover:opacity-80"
                 >
                   {m.fieldName}
                 </button>
@@ -110,18 +116,19 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
       )}
 
       {/* Field list for current page */}
-      <div className="border-b border-slate-200 p-3">
+      <div className="border-b border-[var(--border)] p-3">
         <div className="mb-2 flex items-center justify-between">
-          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-            Page {currentPageIndex + 1} Fields ({pageFields.length})
-          </span>
+          <h2 className="text-xs font-semibold text-[var(--text)]">
+            Page {currentPageIndex + 1} fields{' '}
+            <span className="font-mono tabular-nums text-[var(--text-muted)]">({pageFields.length})</span>
+          </h2>
         </div>
         {pageFields.length === 0 ? (
-          <p className="rounded-lg bg-slate-50 px-3 py-2.5 text-center text-[11px] text-slate-400">
-            Click "+ Text", "+ QR", or "+ Barcode" above to place a variable field.
+          <p className="rounded-md border border-dashed border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2.5 text-center text-xs text-[var(--text-muted)]">
+            Use + Text, + QR, or + Code 128 above to place a variable field.
           </p>
         ) : (
-          <div className="max-h-36 space-y-1 overflow-y-auto">
+          <div className="max-h-40 space-y-1 overflow-y-auto">
             {pageFields.map((f) => {
               const isSel = f.id === selectedFieldId;
               const isOver = overflowFieldIds.has(f.id);
@@ -129,47 +136,47 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
               return (
                 <div
                   key={f.id}
-                  onClick={() => onSelectField(f.id)}
-                  className={`flex cursor-pointer items-center justify-between rounded-lg px-2 py-1.5 text-xs transition-colors ${
+                  className={`flex items-center justify-between gap-1 rounded-md px-1.5 py-0.5 text-xs transition-colors ${
                     isSel
-                      ? 'bg-indigo-50 font-semibold text-indigo-900 ring-1 ring-indigo-300'
-                      : 'text-slate-700 hover:bg-slate-50'
+                      ? 'bg-[var(--accent-soft)] font-semibold text-[var(--accent-text)] ring-1 ring-[var(--accent-border)]'
+                      : 'text-[var(--text)] hover:bg-[var(--surface-subtle)]'
                   }`}
                 >
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <Icon className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <button
+                    type="button"
+                    onClick={() => onSelectField(f.id)}
+                    aria-pressed={isSel}
+                    className="flex min-h-7 min-w-0 flex-1 items-center gap-1.5 rounded px-1 text-left"
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
                     <span className="truncate">{f.name}</span>
                     {isOver && (
                       <span
                         title="Text overflows bounding box"
-                        className="rounded bg-rose-100 px-1 py-0.5 text-[9px] font-bold text-rose-700"
+                        className="shrink-0 rounded bg-[var(--danger-soft)] px-1 py-0.5 font-mono text-[10px] font-bold text-[var(--danger)]"
                       >
-                        OVERFLOW
+                        Overflow
                       </span>
                     )}
-                  </div>
+                  </button>
                   <div className="flex shrink-0 items-center gap-0.5">
                     <button
                       type="button"
+                      aria-label={`Duplicate ${f.name}`}
                       title="Duplicate field"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDuplicateField(f.id);
-                      }}
-                      className="rounded p-1 text-slate-400 hover:bg-white hover:text-indigo-600"
+                      onClick={() => onDuplicateField(f.id)}
+                      className="flex min-h-7 min-w-7 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-[var(--surface)] hover:text-[var(--accent)]"
                     >
-                      <Copy className="h-3 w-3" />
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                     <button
                       type="button"
+                      aria-label={`Delete ${f.name}`}
                       title="Delete field"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteField(f.id);
-                      }}
-                      className="rounded p-1 text-slate-400 hover:bg-white hover:text-rose-600"
+                      onClick={() => onDeleteField(f.id)}
+                      className="flex min-h-7 min-w-7 items-center justify-center rounded text-[var(--text-muted)] transition-colors hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -182,28 +189,28 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
       {/* Selected Field Properties */}
       <div className="flex-1 overflow-y-auto p-3.5">
         {!selected ? (
-          <div className="py-10 text-center text-xs text-slate-400">
-            Select a field on the canvas to edit its template, geometry (mm), typography, and CMYK color.
+          <div className="py-8 text-center text-xs text-[var(--text-muted)]">
+            Select a field on the canvas or list to edit its template, geometry (mm), typography, and CMYK ink.
           </div>
         ) : (
           <div className="space-y-4">
             {/* Name + Page */}
             <div className="grid grid-cols-3 gap-2">
               <label className="col-span-2 block">
-                <span className="text-[10px] font-bold uppercase text-slate-500">Field Name</span>
+                <span className="text-xs font-medium text-[var(--text-secondary)]">Field name</span>
                 <input
                   type="text"
                   value={selected.name}
                   onChange={(e) => onUpdateField(selected.id, { name: e.target.value })}
-                  className="mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1 text-xs font-medium focus:border-indigo-500 focus:outline-none"
+                  className="mt-1 min-h-7 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs font-medium text-[var(--text)]"
                 />
               </label>
               <label className="block">
-                <span className="text-[10px] font-bold uppercase text-slate-500">Page</span>
+                <span className="text-xs font-medium text-[var(--text-secondary)]">Page</span>
                 <select
                   value={selected.pageIndex}
                   onChange={(e) => onUpdateField(selected.id, { pageIndex: Number(e.target.value) })}
-                  className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs focus:border-indigo-500 focus:outline-none"
+                  className="mt-1 min-h-7 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs text-[var(--text)]"
                 >
                   {Array.from({ length: pageCount }).map((_, idx) => (
                     <option key={idx} value={idx}>
@@ -216,32 +223,34 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
 
             {/* Template & Placeholders */}
             <div>
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase text-slate-500">
-                  {selected.type === 'text' ? 'Template Content' : 'Encoded Value Template'}
-                </span>
-              </div>
+              <label
+                htmlFor="field-template-textarea"
+                className="block text-xs font-medium text-[var(--text-secondary)]"
+              >
+                {selected.type === 'text' ? 'Template content' : 'Encoded value template'}
+              </label>
               <textarea
+                id="field-template-textarea"
                 ref={templateRef}
                 rows={selected.type === 'text' ? 3 : 2}
                 value={selected.template}
                 onChange={(e) => onUpdateField(selected.id, { template: e.target.value })}
                 placeholder="{{FirstName}} {{LastName}}"
-                className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                className="mt-1 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--text)] placeholder:text-[var(--text-muted)]"
               />
               {placeholders.length > 0 && (
-                <div className="mt-1.5">
-                  <span className="text-[10px] font-medium text-slate-400">Insert placeholder:</span>
+                <div className="mt-2">
+                  <span className="text-xs text-[var(--text-muted)]">Insert placeholder:</span>
                   <div className="mt-1 flex flex-wrap gap-1">
                     {placeholders.map((p) => (
                       <button
                         key={p.key}
                         type="button"
                         onClick={() => insertPlaceholder(p.key)}
-                        className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+                        className={`min-h-6 rounded border px-2 py-0.5 font-mono text-[11px] font-semibold transition-colors ${
                           p.source === 'numbering'
-                            ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
-                            : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                            ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)] hover:opacity-85'
+                            : 'border-[var(--success-border)] bg-[var(--success-soft)] text-[var(--success)] hover:opacity-85'
                         }`}
                       >
                         {`{{${p.key}}}`}
@@ -252,46 +261,46 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
               )}
 
               {selected.type === 'text' && (
-                <label className="mt-2 flex items-center gap-2 text-xs text-slate-700">
+                <label className="mt-2.5 flex min-h-7 cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
                   <input
                     type="checkbox"
                     checked={selected.suppressBlankLines}
                     onChange={(e) =>
                       onUpdateField(selected.id, { suppressBlankLines: e.target.checked })
                     }
-                    className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                    className="h-4 w-4 rounded border-[var(--border)]"
                   />
-                  <span>Suppress blank lines (for address blocks)</span>
+                  <span>Suppress blank lines (address blocks)</span>
                 </label>
               )}
             </div>
 
             {/* Position & Size in mm */}
-            <div className="border-t border-slate-100 pt-3">
-              <span className="text-[10px] font-bold uppercase text-slate-500">Geometry (mm)</span>
-              <div className="mt-1.5 grid grid-cols-2 gap-2">
+            <div className="border-t border-[var(--border-subtle)] pt-3">
+              <h3 className="text-xs font-semibold text-[var(--text)]">Geometry (mm)</h3>
+              <div className="mt-2 grid grid-cols-2 gap-2">
                 <label className="block">
-                  <span className="text-[10px] text-slate-500">X (mm)</span>
+                  <span className="text-xs text-[var(--text-muted)]">X (mm)</span>
                   <input
                     type="number"
                     step={0.5}
                     value={roundMm(selected.xMm, 2)}
                     onChange={(e) => onUpdateField(selected.id, { xMm: Number(e.target.value) || 0 })}
-                    className="mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-xs"
+                    className="mt-0.5 min-h-7 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
                   />
                 </label>
                 <label className="block">
-                  <span className="text-[10px] text-slate-500">Y (mm)</span>
+                  <span className="text-xs text-[var(--text-muted)]">Y (mm)</span>
                   <input
                     type="number"
                     step={0.5}
                     value={roundMm(selected.yMm, 2)}
                     onChange={(e) => onUpdateField(selected.id, { yMm: Number(e.target.value) || 0 })}
-                    className="mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-xs"
+                    className="mt-0.5 min-h-7 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
                   />
                 </label>
                 <label className="block">
-                  <span className="text-[10px] text-slate-500">Width (mm)</span>
+                  <span className="text-xs text-[var(--text-muted)]">Width (mm)</span>
                   <input
                     type="number"
                     min={4}
@@ -300,11 +309,11 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
                     onChange={(e) =>
                       onUpdateField(selected.id, { widthMm: Math.max(4, Number(e.target.value) || 4) })
                     }
-                    className="mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-xs"
+                    className="mt-0.5 min-h-7 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
                   />
                 </label>
                 <label className="block">
-                  <span className="text-[10px] text-slate-500">Height (mm)</span>
+                  <span className="text-xs text-[var(--text-muted)]">Height (mm)</span>
                   <input
                     type="number"
                     min={4}
@@ -313,25 +322,28 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
                     onChange={(e) =>
                       onUpdateField(selected.id, { heightMm: Math.max(4, Number(e.target.value) || 4) })
                     }
-                    className="mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-xs"
+                    className="mt-0.5 min-h-7 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
                   />
                 </label>
               </div>
 
               {/* Rotation */}
               <div className="mt-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] text-slate-500">Rotation (°)</span>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="field-rotation-input" className="text-xs text-[var(--text-muted)]">
+                    Rotation (°)
+                  </label>
                   <div className="flex gap-1">
                     {[0, 90, 180, 270].map((deg) => (
                       <button
                         key={deg}
                         type="button"
                         onClick={() => onUpdateField(selected.id, { rotation: deg })}
-                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                        aria-pressed={Math.round(selected.rotation) % 360 === deg}
+                        className={`min-h-6 min-w-7 rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition-colors ${
                           Math.round(selected.rotation) % 360 === deg
-                            ? 'bg-indigo-600 text-white'
-                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            ? 'bg-[var(--accent)] text-white'
+                            : 'border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
                         }`}
                       >
                         {deg}°
@@ -340,28 +352,33 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
                   </div>
                 </div>
                 <input
+                  id="field-rotation-input"
                   type="number"
                   step={1}
                   value={Math.round(selected.rotation * 10) / 10}
                   onChange={(e) =>
-                    onUpdateField(selected.id, { rotation: ((Number(e.target.value) || 0) % 360 + 360) % 360 })
+                    onUpdateField(selected.id, {
+                      rotation: ((Number(e.target.value) || 0) % 360 + 360) % 360,
+                    })
                   }
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-xs"
+                  className="mt-1 min-h-7 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
                 />
               </div>
             </div>
 
             {/* Typography (for text fields) */}
             {selected.type === 'text' && (
-              <div className="space-y-2.5 border-t border-slate-100 pt-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase text-slate-500">Typography</span>
+              <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="field-font-select" className="text-xs font-semibold text-[var(--text)]">
+                    Typography
+                  </label>
                   <button
                     type="button"
                     onClick={() => fontInputRef.current?.click()}
-                    className="flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-200"
+                    className="flex min-h-6 items-center gap-1 rounded border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
                   >
-                    <Upload className="h-3 w-3" />
+                    <Upload className="h-3 w-3" aria-hidden="true" />
                     Upload .TTF/.OTF
                   </button>
                   <input
@@ -378,9 +395,10 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
                 </div>
 
                 <select
+                  id="field-font-select"
                   value={selected.fontId}
                   onChange={(e) => onUpdateField(selected.id, { fontId: e.target.value })}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                  className="min-h-8 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-xs text-[var(--text)]"
                 >
                   {customFonts.length > 0 && (
                     <optgroup label="Custom Uploaded Fonts">
@@ -402,7 +420,7 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
 
                 <div className="grid grid-cols-3 gap-2">
                   <label className="block">
-                    <span className="text-[10px] text-slate-500">Size (pt)</span>
+                    <span className="text-xs text-[var(--text-muted)]">Size (pt)</span>
                     <input
                       type="number"
                       min={4}
@@ -414,11 +432,11 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
                           fontSizePt: Math.max(4, Number(e.target.value) || 4),
                         })
                       }
-                      className="mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-xs"
+                      className="mt-0.5 min-h-7 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
                     />
                   </label>
                   <label className="block">
-                    <span className="text-[10px] text-slate-500">Line H.</span>
+                    <span className="text-xs text-[var(--text-muted)]">Line h.</span>
                     <input
                       type="number"
                       min={0.8}
@@ -430,26 +448,34 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
                           lineHeight: Math.max(0.8, Number(e.target.value) || 1.2),
                         })
                       }
-                      className="mt-0.5 w-full rounded-lg border border-slate-200 px-2 py-1 font-mono text-xs"
+                      className="mt-0.5 min-h-7 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
                     />
                   </label>
                   <div>
-                    <span className="text-[10px] text-slate-500">Align</span>
-                    <div className="mt-0.5 flex overflow-hidden rounded-lg border border-slate-200">
+                    <span className="text-xs text-[var(--text-muted)]">Align</span>
+                    <div
+                      role="group"
+                      aria-label="Text alignment"
+                      className="mt-0.5 flex overflow-hidden rounded-md border border-[var(--border)]"
+                    >
                       {(['left', 'center', 'right'] as const).map((a) => {
                         const Icon = a === 'left' ? AlignLeft : a === 'center' ? AlignCenter : AlignRight;
+                        const label = a === 'left' ? 'Align left' : a === 'center' ? 'Align center' : 'Align right';
                         return (
                           <button
                             key={a}
                             type="button"
+                            aria-label={label}
+                            title={label}
+                            aria-pressed={selected.align === a}
                             onClick={() => onUpdateField(selected.id, { align: a })}
-                            className={`flex flex-1 items-center justify-center py-1 ${
+                            className={`flex min-h-7 flex-1 items-center justify-center transition-colors ${
                               selected.align === a
-                                ? 'bg-indigo-600 text-white'
-                                : 'bg-white text-slate-600 hover:bg-slate-50'
+                                ? 'bg-[var(--accent)] text-white'
+                                : 'bg-[var(--bg)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
                             }`}
                           >
-                            <Icon className="h-3.5 w-3.5" />
+                            <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                           </button>
                         );
                       })}
@@ -461,18 +487,19 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
 
             {/* QR / Barcode specific options */}
             {selected.type === 'qrcode' && (
-              <div className="border-t border-slate-100 pt-3">
-                <span className="text-[10px] font-bold uppercase text-slate-500">QR Error Correction</span>
-                <div className="mt-1.5 grid grid-cols-4 gap-1">
+              <div className="border-t border-[var(--border-subtle)] pt-3">
+                <span className="text-xs font-semibold text-[var(--text)]">QR error correction</span>
+                <div className="mt-1.5 grid grid-cols-4 gap-1" role="group" aria-label="QR error correction level">
                   {(['L', 'M', 'Q', 'H'] as const).map((lvl) => (
                     <button
                       key={lvl}
                       type="button"
+                      aria-pressed={(selected.qrErrorCorrection ?? 'M') === lvl}
                       onClick={() => onUpdateField(selected.id, { qrErrorCorrection: lvl })}
-                      className={`rounded-md py-1 text-xs font-bold ${
+                      className={`min-h-7 rounded-md py-1 text-xs font-bold transition-colors ${
                         (selected.qrErrorCorrection ?? 'M') === lvl
-                          ? 'bg-indigo-600 text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          ? 'bg-[var(--accent)] text-white'
+                          : 'border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
                       }`}
                     >
                       {lvl}
@@ -483,15 +510,15 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
             )}
 
             {selected.type === 'barcode128' && (
-              <div className="border-t border-slate-100 pt-3">
-                <label className="flex items-center gap-2 text-xs text-slate-700">
+              <div className="border-t border-[var(--border-subtle)] pt-3">
+                <label className="flex min-h-7 cursor-pointer items-center gap-2 text-xs text-[var(--text-secondary)]">
                   <input
                     type="checkbox"
                     checked={selected.barcodeShowText !== false}
                     onChange={(e) =>
                       onUpdateField(selected.id, { barcodeShowText: e.target.checked })
                     }
-                    className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                    className="h-4 w-4 rounded border-[var(--border)]"
                   />
                   <span>Show human-readable text below bars</span>
                 </label>
@@ -499,15 +526,16 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
             )}
 
             {/* True CMYK Color Picker */}
-            <div className="border-t border-slate-100 pt-3">
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase text-slate-500">True CMYK Ink Color (%)</span>
+            <div className="border-t border-[var(--border-subtle)] pt-3">
+              <div className="mb-2 flex items-center justify-between">
+                <h3 className="text-xs font-semibold text-[var(--text)]">CMYK ink (%)</h3>
                 <div className="flex items-center gap-1.5">
                   <span
-                    className="h-4 w-4 rounded border border-slate-300 shadow-inner"
+                    aria-hidden="true"
+                    className="h-4 w-4 rounded border border-[var(--border)] shadow-inner"
                     style={{ backgroundColor: cmykToPreviewCss(selected.color) }}
                   />
-                  <span className="font-mono text-[10px] text-slate-500">
+                  <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
                     {selected.color.c}/{selected.color.m}/{selected.color.y}/{selected.color.k}
                   </span>
                 </div>
@@ -516,7 +544,9 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
               <div className="grid grid-cols-4 gap-1.5">
                 {(['c', 'm', 'y', 'k'] as const).map((channel) => (
                   <label key={channel} className="block">
-                    <span className="text-[10px] font-bold uppercase text-slate-500">{channel}</span>
+                    <span className="font-mono text-xs font-semibold uppercase text-[var(--text-muted)]">
+                      {channel}
+                    </span>
                     <input
                       type="number"
                       min={0}
@@ -530,7 +560,7 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
                           },
                         })
                       }
-                      className="mt-0.5 w-full rounded-md border border-slate-200 px-1.5 py-1 font-mono text-xs"
+                      className="mt-0.5 min-h-7 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-1.5 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
                     />
                   </label>
                 ))}
@@ -542,10 +572,12 @@ export const FieldInspector: React.FC<FieldInspectorProps> = ({
                     key={sw.label}
                     type="button"
                     onClick={() => onUpdateField(selected.id, { color: { ...sw.color } })}
-                    className="flex items-center gap-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-100"
+                    className="flex min-h-6 items-center gap-1.5 rounded border border-[var(--border)] bg-[var(--surface-subtle)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)]"
                   >
+                    {/* unslop-anything-ignore status-dot */}
                     <span
-                      className="h-2.5 w-2.5 rounded-full border border-slate-300"
+                      aria-hidden="true"
+                      className="h-2.5 w-2.5 rounded-sm border border-[var(--border)]"
                       style={{ backgroundColor: cmykToPreviewCss(sw.color) }}
                     />
                     {sw.label}

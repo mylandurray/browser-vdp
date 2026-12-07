@@ -50,6 +50,7 @@ interface StepEditorProps {
   fields: VdpField[];
   customFonts: CustomFontAsset[];
   onChangeFields: (fields: VdpField[]) => void;
+  onDeleteField: (id: string) => void;
   onUploadCustomFont: (file: File) => void;
   onNext: () => void;
 }
@@ -78,6 +79,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   fields,
   customFonts,
   onChangeFields,
+  onDeleteField,
   onUploadCustomFont,
   onNext,
 }) => {
@@ -144,12 +146,12 @@ export const StepEditor: React.FC<StepEditorProps> = ({
     };
   }, [pdfJsDoc, pageMeta.pageIndex, zoom]);
 
-  // Auto-fit zoom on initial mount or page switch
+  // Auto-fit zoom on initial mount or page switch (leaving room for dimension badge & footer tip)
   const handleFitZoom = () => {
     const container = viewportContainerRef.current;
     if (!container) return;
-    const availW = Math.max(240, container.clientWidth - 64);
-    const availH = Math.max(240, container.clientHeight - 64);
+    const availW = Math.max(240, container.clientWidth - 72);
+    const availH = Math.max(220, container.clientHeight - 144);
     const fitScale = Math.min(availW / pageMeta.visualWidthPt, availH / pageMeta.visualHeightPt, 2.5);
     setZoom(Math.max(0.4, Math.round(fitScale * 100) / 100));
   };
@@ -164,7 +166,12 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   const pageCssWidth = pageMeta.visualWidthPt * zoom;
   const pageCssHeight = pageMeta.visualHeightPt * zoom;
 
-  // Measure text overflow for all fields on current page using an offscreen Canvas 2D context
+  // Key excluding xMm/yMm so dragging a field does not re-measure text overflow on every frame
+  const overflowMeasureSignature = fields
+    .filter((f) => f.type === 'text')
+    .map((f) => `${f.id}|${f.template}|${f.widthMm}|${f.heightMm}|${f.fontId}|${f.fontSizePt}|${f.lineHeight}|${f.suppressBlankLines}`)
+    .join(';;');
+
   const overflowFieldIds = useMemo(() => {
     const set = new Set<string>();
     if (!measureCanvasRef.current && typeof document !== 'undefined') {
@@ -183,7 +190,8 @@ export const StepEditor: React.FC<StepEditorProps> = ({
       if (res.overflows) set.add(field.id);
     }
     return set;
-  }, [fields, activeRecord, customFonts]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [overflowMeasureSignature, activeRecord, customFonts]);
 
   // Field CRUD helpers
   const updateField = (id: string, patch: Partial<VdpField>) => {
@@ -251,16 +259,21 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   };
 
   const deleteField = (id: string) => {
-    onChangeFields(fields.filter((f) => f.id !== id));
+    onDeleteField(id);
     if (selectedFieldId === id) setSelectedFieldId(null);
   };
 
-  // Keyboard shortcuts for nudging, duplicating, deleting
+  // Keyboard shortcuts for nudging, duplicating, deleting, and Escape deselect
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!selectedFieldId) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.key === 'Escape') {
+        setSelectedFieldId(null);
+        return;
+      }
 
       const field = fields.find((f) => f.id === selectedFieldId);
       if (!field) return;
@@ -300,7 +313,6 @@ export const StepEditor: React.FC<StepEditorProps> = ({
     const origXMm = field.xMm;
     const origYMm = field.yMm;
 
-    // Candidate snap lines from page center, TrimBox, and sibling fields
     const xTargets: number[] = [pageMeta.visualWidthMm / 2];
     const yTargets: number[] = [pageMeta.visualHeightMm / 2];
     if (pageMeta.trimBoxMm) {
@@ -319,7 +331,6 @@ export const StepEditor: React.FC<StepEditorProps> = ({
       const activeGuides: SnapGuide[] = [];
 
       if (snapEnabled && !ev.altKey) {
-        // Snap left, center, or right edge
         const xEdges = [0, field.widthMm / 2, field.widthMm];
         let bestDx = SNAP_THRESHOLD_MM + 1;
         let snapXPos: number | null = null;
@@ -337,7 +348,6 @@ export const StepEditor: React.FC<StepEditorProps> = ({
           activeGuides.push({ axis: 'x', posMm: snapXPos });
         }
 
-        // Snap top, middle, or bottom edge
         const yEdges = [0, field.heightMm / 2, field.heightMm];
         let bestDy = SNAP_THRESHOLD_MM + 1;
         let snapYPos: number | null = null;
@@ -439,25 +449,26 @@ export const StepEditor: React.FC<StepEditorProps> = ({
   const pageFields = fields.filter((f) => f.pageIndex === pageMeta.pageIndex);
 
   return (
-    <div className="flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden">
+    <div className="flex min-h-[calc(100vh-3.5rem)] flex-col lg:h-[calc(100vh-3.5rem)] lg:overflow-hidden">
       {/* Top Editor Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--surface)] px-3 py-2">
         {/* Left: Add fields & Page Switcher */}
         <div className="flex flex-wrap items-center gap-2">
           {basePdf.pageCount > 1 && (
-            <div className="flex items-center overflow-hidden rounded-lg border border-slate-200 bg-slate-50">
+            <div className="flex items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--surface-subtle)]">
               {basePdf.pages.map((p) => (
                 <button
                   key={p.pageIndex}
                   type="button"
+                  aria-pressed={pageMeta.pageIndex === p.pageIndex}
                   onClick={() => {
                     setCurrentPageIndex(p.pageIndex);
                     setSelectedFieldId(null);
                   }}
-                  className={`px-2.5 py-1 text-xs font-semibold ${
+                  className={`min-h-7 px-2.5 py-1 text-xs font-semibold transition-colors ${
                     pageMeta.pageIndex === p.pageIndex
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-600 hover:bg-slate-100'
+                      ? 'bg-[var(--accent)] text-white'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]'
                   }`}
                 >
                   Page {p.pageIndex + 1}
@@ -470,39 +481,42 @@ export const StepEditor: React.FC<StepEditorProps> = ({
             <button
               type="button"
               onClick={() => addField('text')}
-              className="flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+              className="flex min-h-7 items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs font-semibold text-[var(--text)] transition-colors hover:bg-[var(--surface-subtle)]"
             >
-              <Type className="h-3.5 w-3.5" />
+              <Type className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
               + Text
             </button>
             <button
               type="button"
               onClick={() => addField('qrcode')}
-              className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="flex min-h-7 items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs font-semibold text-[var(--text)] transition-colors hover:bg-[var(--surface-subtle)]"
             >
-              <QrCode className="h-3.5 w-3.5 text-indigo-600" />
+              <QrCode className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
               + QR
             </button>
             <button
               type="button"
               onClick={() => addField('barcode128')}
-              className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="flex min-h-7 items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface)] px-2 py-1 text-xs font-semibold text-[var(--text)] transition-colors hover:bg-[var(--surface-subtle)]"
             >
-              <Barcode className="h-3.5 w-3.5 text-indigo-600" />
+              <Barcode className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
               + Code 128
             </button>
           </div>
 
-          <div className="hidden h-5 w-px bg-slate-200 sm:block" />
+          <div className="hidden h-5 w-px bg-[var(--border)] sm:block" aria-hidden="true" />
 
           {/* Guides & Snap toggles */}
-          <div className="flex items-center gap-1 text-[11px]">
+          <div className="flex items-center gap-1 text-xs">
             {pageMeta.trimBoxMm && (
               <button
                 type="button"
+                aria-pressed={showTrimBox}
                 onClick={() => setShowTrimBox((v) => !v)}
-                className={`rounded-md px-2 py-1 font-semibold ${
-                  showTrimBox ? 'bg-cyan-50 text-cyan-700 ring-1 ring-cyan-200' : 'text-slate-400 hover:bg-slate-100'
+                className={`min-h-7 rounded-md px-2 py-1 font-semibold transition-colors ${
+                  showTrimBox
+                    ? 'border border-cyan-600/40 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300'
+                    : 'border border-transparent text-[var(--text-muted)] hover:bg-[var(--surface-subtle)]'
                 }`}
               >
                 TrimBox
@@ -511,11 +525,12 @@ export const StepEditor: React.FC<StepEditorProps> = ({
             {pageMeta.bleedBoxMm && (
               <button
                 type="button"
+                aria-pressed={showBleedBox}
                 onClick={() => setShowBleedBox((v) => !v)}
-                className={`rounded-md px-2 py-1 font-semibold ${
+                className={`min-h-7 rounded-md px-2 py-1 font-semibold transition-colors ${
                   showBleedBox
-                    ? 'bg-fuchsia-50 text-fuchsia-700 ring-1 ring-fuchsia-200'
-                    : 'text-slate-400 hover:bg-slate-100'
+                    ? 'border border-fuchsia-600/40 bg-fuchsia-500/10 text-fuchsia-700 dark:text-fuchsia-300'
+                    : 'border border-transparent text-[var(--text-muted)] hover:bg-[var(--surface-subtle)]'
                 }`}
               >
                 BleedBox
@@ -523,45 +538,51 @@ export const StepEditor: React.FC<StepEditorProps> = ({
             )}
             <button
               type="button"
+              aria-pressed={snapEnabled}
               onClick={() => setSnapEnabled((v) => !v)}
               title="Snap to alignment guides (hold Alt while dragging to bypass)"
-              className={`flex items-center gap-1 rounded-md px-2 py-1 font-semibold ${
-                snapEnabled ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200' : 'text-slate-400 hover:bg-slate-100'
+              className={`flex min-h-7 items-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors ${
+                snapEnabled
+                  ? 'border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                  : 'border border-transparent text-[var(--text-muted)] hover:bg-[var(--surface-subtle)]'
               }`}
             >
-              <Magnet className="h-3 w-3" />
+              <Magnet className="h-3.5 w-3.5" aria-hidden="true" />
               Snap
             </button>
           </div>
         </div>
 
         {/* Center/Right: Record Scrubber + Longest Values + Zoom + Export */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {/* Live Record Scrubber */}
-          <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-0.5">
+          <div className="flex items-center gap-0.5 rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] px-1 py-0.5">
             <button
               type="button"
               disabled={totalRecords === 0 || previewLongest || safeRecordIndex === 0}
               onClick={() => setRecordIndex(0)}
-              className="rounded p-1 text-slate-600 hover:bg-white disabled:opacity-30"
+              aria-label="First record"
               title="First record"
+              className="flex min-h-7 min-w-7 items-center justify-center rounded text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] disabled:opacity-35"
             >
-              <ChevronsLeft className="h-3.5 w-3.5" />
+              <ChevronsLeft className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"
               disabled={totalRecords === 0 || previewLongest || safeRecordIndex === 0}
               onClick={() => setRecordIndex((i) => Math.max(0, i - 1))}
-              className="rounded p-1 text-slate-600 hover:bg-white disabled:opacity-30"
+              aria-label="Previous record"
               title="Previous record"
+              className="flex min-h-7 min-w-7 items-center justify-center rounded text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] disabled:opacity-35"
             >
-              <ChevronLeft className="h-3.5 w-3.5" />
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
 
             <div className="flex items-center gap-1 px-1 text-xs">
-              <span className="text-[11px] text-slate-400">Rec</span>
+              <span className="text-[var(--text-muted)]">Rec</span>
               <input
                 type="number"
+                aria-label="Preview record number"
                 min={1}
                 max={Math.max(1, totalRecords)}
                 disabled={totalRecords === 0 || previewLongest}
@@ -570,28 +591,30 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                   const val = Math.max(1, Math.min(totalRecords, Number(e.target.value) || 1));
                   setRecordIndex(val - 1);
                 }}
-                className="w-12 rounded border border-slate-200 bg-white px-1 py-0.5 text-center font-mono text-xs font-bold disabled:bg-slate-100"
+                className="min-h-7 w-12 rounded border border-[var(--border)] bg-[var(--surface)] px-1 py-0.5 text-center font-mono text-xs font-bold tabular-nums text-[var(--text)] disabled:opacity-50"
               />
-              <span className="font-mono text-[11px] text-slate-500">/ {totalRecords}</span>
+              <span className="font-mono tabular-nums text-[var(--text-muted)]">/ {totalRecords}</span>
             </div>
 
             <button
               type="button"
               disabled={totalRecords === 0 || previewLongest || safeRecordIndex >= totalRecords - 1}
               onClick={() => setRecordIndex((i) => Math.min(totalRecords - 1, i + 1))}
-              className="rounded p-1 text-slate-600 hover:bg-white disabled:opacity-30"
+              aria-label="Next record"
               title="Next record"
+              className="flex min-h-7 min-w-7 items-center justify-center rounded text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] disabled:opacity-35"
             >
-              <ChevronRight className="h-3.5 w-3.5" />
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"
               disabled={totalRecords === 0 || previewLongest || safeRecordIndex >= totalRecords - 1}
               onClick={() => setRecordIndex(Math.max(0, totalRecords - 1))}
-              className="rounded p-1 text-slate-600 hover:bg-white disabled:opacity-30"
+              aria-label="Last record"
               title="Last record"
+              className="flex min-h-7 min-w-7 items-center justify-center rounded text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface)] disabled:opacity-35"
             >
-              <ChevronsRight className="h-3.5 w-3.5" />
+              <ChevronsRight className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
 
@@ -599,90 +622,100 @@ export const StepEditor: React.FC<StepEditorProps> = ({
           <button
             type="button"
             disabled={totalRecords === 0}
+            aria-pressed={previewLongest}
+            title="Preview longest value in every column to check for text overflow"
             onClick={() => setPreviewLongest((v) => !v)}
-            className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all disabled:opacity-40 ${
+            className={`flex min-h-7 items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold transition-colors disabled:opacity-40 ${
               previewLongest
-                ? 'bg-amber-500 text-white shadow-xs'
-                : 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                ? 'bg-amber-600 text-white'
+                : 'border border-[var(--warning-border)] bg-[var(--warning-soft)] text-[var(--warning-text)] hover:opacity-90'
             }`}
           >
-            <Maximize className="h-3.5 w-3.5" />
-            {previewLongest ? 'Showing Longest Values' : 'Preview Longest Values'}
+            <Maximize className="h-3.5 w-3.5" aria-hidden="true" />
+            {previewLongest ? 'Longest active' : 'Longest'}
           </button>
 
           {overflowFieldIds.size > 0 && (
-            <span className="flex items-center gap-1 rounded-lg bg-rose-100 px-2 py-1 text-[11px] font-bold text-rose-700">
-              <AlertTriangle className="h-3.5 w-3.5" />
-              {overflowFieldIds.size} Overflow
+            <span
+              role="status"
+              className="flex items-center gap-1 rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2 py-1 text-xs font-semibold tabular-nums text-[var(--danger)]"
+            >
+              <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+              {overflowFieldIds.size} overflow
             </span>
           )}
 
           {/* Zoom Controls */}
-          <div className="flex items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-1 py-0.5">
+          <div className="flex items-center gap-0.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-1 py-0.5">
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.3, Math.round((z - 0.15) * 100) / 100))}
-              className="rounded p-1 text-slate-600 hover:bg-slate-100"
+              aria-label="Zoom out"
               title="Zoom out"
+              className="flex min-h-7 min-w-7 items-center justify-center rounded text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-subtle)]"
             >
-              <ZoomOut className="h-3.5 w-3.5" />
+              <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
-            <span className="w-11 text-center font-mono text-[11px] font-semibold text-slate-700">
+            <span className="w-11 text-center font-mono text-xs font-semibold tabular-nums text-[var(--text)]">
               {Math.round(zoom * 100)}%
             </span>
             <button
               type="button"
               onClick={() => setZoom((z) => Math.min(3.5, Math.round((z + 0.15) * 100) / 100))}
-              className="rounded p-1 text-slate-600 hover:bg-slate-100"
+              aria-label="Zoom in"
               title="Zoom in"
+              className="flex min-h-7 min-w-7 items-center justify-center rounded text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-subtle)]"
             >
-              <ZoomIn className="h-3.5 w-3.5" />
+              <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
             <button
               type="button"
               onClick={handleFitZoom}
-              className="rounded p-1 text-slate-600 hover:bg-slate-100"
+              aria-label="Fit page to window"
               title="Fit page to window"
+              className="flex min-h-7 min-w-7 items-center justify-center rounded text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-subtle)]"
             >
-              <Maximize2 className="h-3.5 w-3.5" />
+              <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>
 
           <button
             type="button"
             onClick={onNext}
-            className="flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700"
+            className="flex min-h-7 items-center gap-1 rounded-md bg-[var(--accent)] px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-[var(--accent-hover)]"
           >
-            Export PDF
-            <ArrowRight className="h-3.5 w-3.5" />
+            Export
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
 
       {/* Main Editor Body */}
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex flex-1 flex-col lg:flex-row lg:overflow-hidden">
         {/* Interactive PDF Canvas Workspace */}
         <div
           ref={viewportContainerRef}
-          onClick={() => setSelectedFieldId(null)}
-          className="canvas-workspace-bg relative flex-1 overflow-auto p-8"
+          onPointerDown={(e) => {
+            if (e.target === e.currentTarget) setSelectedFieldId(null);
+          }}
+          className="canvas-workspace-bg relative min-h-[360px] flex-1 overflow-auto p-6 sm:p-8"
         >
-          {/* Page Dimension Badge */}
+          {/* Page Dimension Readout */}
           <div className="mb-3 flex justify-center">
-            <span className="rounded-full bg-white/90 px-3 py-1 font-mono text-[11px] font-semibold text-slate-600 shadow-xs ring-1 ring-slate-200">
+            <span className="rounded border border-[var(--border)] bg-[var(--surface)] px-3 py-1 font-mono text-xs font-medium tabular-nums text-[var(--text-secondary)]">
               Page {pageMeta.pageIndex + 1}: {pageMeta.visualWidthMm.toFixed(1)} ×{' '}
               {pageMeta.visualHeightMm.toFixed(1)} mm
               {pageMeta.trimBoxMm
-                ? ` · Trim: ${pageMeta.trimBoxMm.width.toFixed(1)} × ${pageMeta.trimBoxMm.height.toFixed(1)} mm`
+                ? ` · Trim ${pageMeta.trimBoxMm.width.toFixed(1)} × ${pageMeta.trimBoxMm.height.toFixed(1)} mm`
                 : ''}
               {previewLongest ? ' · LONGEST VALUES CHECK' : ''}
             </span>
           </div>
 
-          {/* Centered Page Stage */}
+          {/* Centered Page Stage — always white for accurate CMYK ink proofing */}
           <div className="flex justify-center">
             <div
-              className="relative select-none bg-white shadow-xl ring-1 ring-slate-300"
+              className="relative select-none bg-white shadow-xl ring-1 ring-slate-400/60"
               style={{ width: pageCssWidth, height: pageCssHeight }}
             >
               {/* Untouched pdf.js visual preview canvas */}
@@ -691,7 +724,7 @@ export const StepEditor: React.FC<StepEditorProps> = ({
               {/* BleedBox guide overlay */}
               {showBleedBox && pageMeta.bleedBoxMm && (
                 <div
-                  className="pointer-events-none absolute border border-dashed border-fuchsia-500/80"
+                  className="pointer-events-none absolute border border-dashed border-fuchsia-500/85"
                   style={{
                     left: pageMeta.bleedBoxMm.x * pxPerMm,
                     top: pageMeta.bleedBoxMm.y * pxPerMm,
@@ -751,8 +784,19 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                 return (
                   <div
                     key={field.id}
+                    role="button"
+                    tabIndex={0}
+                    aria-pressed={isSelected}
+                    aria-label={`${field.name} (${field.type}) at ${roundMm(field.xMm, 1)}, ${roundMm(field.yMm, 1)} mm`}
                     onPointerDown={(e) => startDragField(e, field)}
-                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedFieldId(field.id);
+                      } else if (e.key === 'Escape') {
+                        setSelectedFieldId(null);
+                      }
+                    }}
                     style={{
                       left: leftPx,
                       top: topPx,
@@ -763,10 +807,10 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                     }}
                     className={`group absolute z-20 cursor-move ${
                       isOverflow
-                        ? 'ring-2 ring-rose-500 bg-rose-500/10'
+                        ? 'bg-rose-500/10 ring-2 ring-rose-600'
                         : isSelected
-                          ? 'ring-2 ring-indigo-600 bg-indigo-500/5'
-                          : 'ring-1 ring-dashed ring-indigo-400/70 hover:ring-indigo-600'
+                          ? 'bg-indigo-500/5 ring-2 ring-indigo-700'
+                          : 'ring-1 ring-dashed ring-indigo-500/75 hover:ring-indigo-700'
                     }`}
                   >
                     {/* Field content */}
@@ -784,41 +828,53 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         }}
                       >
                         {resolved || (
-                          <span className="text-[10px] italic text-slate-400">(empty)</span>
+                          <span className="font-mono text-[10px] text-slate-600">(empty)</span>
                         )}
                       </div>
                     )}
 
                     {field.type === 'qrcode' && (
-                      <QrPreviewSvg
-                        value={resolved || 'PREVIEW'}
-                        color={cssColor}
-                        level={field.qrErrorCorrection ?? 'M'}
-                      />
+                      resolved.trim() ? (
+                        <QrPreviewSvg
+                          value={resolved}
+                          color={cssColor}
+                          level={field.qrErrorCorrection ?? 'M'}
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center border border-dashed border-amber-500 bg-amber-50/90 px-1 text-center font-mono text-[10px] font-semibold text-amber-900">
+                          Empty QR
+                        </div>
+                      )
                     )}
 
                     {field.type === 'barcode128' && (
-                      <Barcode128PreviewSvg
-                        value={resolved || '0001'}
-                        color={cssColor}
-                        showText={field.barcodeShowText !== false}
-                        fontSizePx={Math.max(7, (field.fontSizePt || 8) * zoom)}
-                      />
+                      resolved.trim() ? (
+                        <Barcode128PreviewSvg
+                          value={resolved}
+                          color={cssColor}
+                          showText={field.barcodeShowText !== false}
+                          fontSizePx={Math.max(7, (field.fontSizePt || 8) * zoom)}
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center border border-dashed border-amber-500 bg-amber-50/90 px-1 text-center font-mono text-[10px] font-semibold text-amber-900">
+                          Empty barcode
+                        </div>
+                      )
                     )}
 
                     {/* Overflow badge */}
                     {isOverflow && (
-                      <div className="pointer-events-none absolute -top-5 left-0 flex items-center gap-0.5 rounded bg-rose-600 px-1.5 py-0.5 text-[9px] font-bold text-white shadow">
-                        <AlertTriangle className="h-2.5 w-2.5" />
+                      <div className="pointer-events-none absolute -top-5 left-0 flex items-center gap-0.5 rounded bg-rose-700 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white shadow">
+                        <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />
                         OVERFLOW
                       </div>
                     )}
 
-                    {/* Coordinate tooltip & resize/rotate handles when selected */}
+                    {/* Coordinate readout & resize/rotate handles when selected */}
                     {isSelected && (
                       <>
                         {!isOverflow && (
-                          <div className="pointer-events-none absolute -top-5 left-0 whitespace-nowrap rounded bg-indigo-600 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-white shadow">
+                          <div className="pointer-events-none absolute -top-5 left-0 whitespace-nowrap rounded bg-indigo-800 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-white shadow">
                             {roundMm(field.xMm, 1)}, {roundMm(field.yMm, 1)} mm ·{' '}
                             {roundMm(field.widthMm, 1)}×{roundMm(field.heightMm, 1)}
                           </div>
@@ -828,25 +884,25 @@ export const StepEditor: React.FC<StepEditorProps> = ({
                         <div
                           onPointerDown={(e) => startRotateField(e, field)}
                           title="Drag to rotate (Shift for 15° steps)"
-                          className="absolute -top-7 left-1/2 flex h-5 w-5 -translate-x-1/2 cursor-grab items-center justify-center rounded-full border border-indigo-600 bg-white text-indigo-600 shadow hover:bg-indigo-50"
+                          className="absolute -top-7 left-1/2 flex h-5 w-5 -translate-x-1/2 cursor-grab items-center justify-center rounded-full border border-indigo-700 bg-white text-indigo-700 shadow hover:bg-indigo-50"
                         >
-                          <RotateCw className="h-3 w-3" />
+                          <RotateCw className="h-3 w-3" aria-hidden="true" />
                         </div>
 
                         {/* Right edge resize */}
                         <div
                           onPointerDown={(e) => startResizeField(e, field, 'e')}
-                          className="absolute top-1/2 -right-1.5 h-4 w-2.5 -translate-y-1/2 cursor-ew-resize rounded-sm border border-indigo-600 bg-white"
+                          className="absolute top-1/2 -right-1.5 h-4 w-2.5 -translate-y-1/2 cursor-ew-resize rounded-sm border border-indigo-700 bg-white"
                         />
                         {/* Bottom edge resize */}
                         <div
                           onPointerDown={(e) => startResizeField(e, field, 's')}
-                          className="absolute -bottom-1.5 left-1/2 h-2.5 w-4 -translate-x-1/2 cursor-ns-resize rounded-sm border border-indigo-600 bg-white"
+                          className="absolute -bottom-1.5 left-1/2 h-2.5 w-4 -translate-x-1/2 cursor-ns-resize rounded-sm border border-indigo-700 bg-white"
                         />
                         {/* Corner SE resize */}
                         <div
                           onPointerDown={(e) => startResizeField(e, field, 'se')}
-                          className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-sm border-2 border-indigo-600 bg-white"
+                          className="absolute -right-1.5 -bottom-1.5 h-3 w-3 cursor-nwse-resize rounded-sm border-2 border-indigo-700 bg-white"
                         />
                       </>
                     )}
@@ -856,8 +912,8 @@ export const StepEditor: React.FC<StepEditorProps> = ({
             </div>
           </div>
 
-          <div className="mt-4 text-center text-[11px] text-slate-400">
-            Tip: Arrow keys nudge 0.5 mm (Shift + Arrow = 2 mm) · Hold Alt while dragging to bypass snap · Ctrl/Cmd+D duplicates
+          <div className="mt-4 text-center text-xs text-[var(--text-muted)]">
+            Arrow keys nudge 0.5 mm (Shift + Arrow = 2 mm) · Hold Alt while dragging to bypass snap · Ctrl/Cmd+D duplicates · Esc deselects
           </div>
         </div>
 
@@ -890,7 +946,7 @@ const QrPreviewSvg: React.FC<{
   const matrix = useMemo(() => generateQrMatrix(value, level), [value, level]);
   if (!matrix) {
     return (
-      <div className="flex h-full w-full items-center justify-center text-[10px] text-slate-400">
+      <div className="flex h-full w-full items-center justify-center text-xs text-slate-600">
         QR
       </div>
     );
@@ -922,6 +978,7 @@ const QrPreviewSvg: React.FC<{
       viewBox={`0 0 ${matrix.size} ${matrix.size}`}
       className="h-full w-full"
       preserveAspectRatio="xMidYMid meet"
+      aria-hidden="true"
     >
       {rects}
     </svg>
@@ -937,7 +994,7 @@ const Barcode128PreviewSvg: React.FC<{
   const bars = useMemo(() => generateCode128Bars(value), [value]);
   if (!bars) {
     return (
-      <div className="flex h-full w-full items-center justify-center text-[10px] text-slate-400">
+      <div className="flex h-full w-full items-center justify-center text-xs text-slate-600">
         Code 128
       </div>
     );
@@ -950,6 +1007,7 @@ const Barcode128PreviewSvg: React.FC<{
         viewBox={`0 0 ${totalW} 100`}
         preserveAspectRatio="none"
         className="w-full flex-1"
+        aria-hidden="true"
       >
         {runs.map((run) => (
           <rect key={run.start} x={run.start} y={0} width={run.width} height={100} fill={color} />
@@ -967,5 +1025,4 @@ const Barcode128PreviewSvg: React.FC<{
   );
 };
 
-// Re-export ptToMm usage check (keep lint happy if unused)
 void ptToMm;

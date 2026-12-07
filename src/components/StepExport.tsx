@@ -134,19 +134,21 @@ export const StepExport: React.FC<StepExportProps> = ({
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8">
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+      <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border)] pb-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">4. Press-Ready PDF Export</h1>
-          <p className="mt-1 text-sm text-slate-500">
+          <h1 className="text-xl font-bold tracking-tight text-[var(--text)]">
+            Press-ready PDF export
+          </h1>
+          <p className="mt-1 text-sm text-[var(--text-muted)]">
             Non-destructive Form XObject PDF assembly with true CMYK variable overlays.
           </p>
         </div>
         <button
           type="button"
           onClick={onBack}
-          className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          className="flex min-h-9 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-xs font-semibold text-[var(--text)] transition-colors hover:bg-[var(--surface-subtle)]"
         >
-          <ArrowLeft className="h-3.5 w-3.5" />
+          <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
           Back to Field Editor
         </button>
       </div>
@@ -155,40 +157,42 @@ export const StepExport: React.FC<StepExportProps> = ({
         {/* Left: Settings */}
         <div className="space-y-5 lg:col-span-7">
           {/* Output Mode */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-            <h2 className="mb-3 text-sm font-bold text-slate-900">Output Layout Mode</h2>
-            <div className="grid grid-cols-2 gap-3">
+          <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5">
+            <h2 className="mb-3 text-sm font-semibold text-[var(--text)]">Output layout mode</h2>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <button
                 type="button"
+                aria-pressed={imp.mode === 'single-up'}
                 onClick={() => updateImp({ mode: 'single-up' })}
-                className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-all ${
+                className={`flex items-start gap-3 rounded-lg border p-3.5 text-left transition-colors ${
                   imp.mode === 'single-up'
-                    ? 'border-indigo-600 bg-indigo-50/60 ring-1 ring-indigo-600'
-                    : 'border-slate-200 hover:border-slate-300'
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent-border)]'
                 }`}
               >
-                <FileOutput className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" />
+                <FileOutput className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
                 <div>
-                  <div className="text-xs font-bold text-slate-900">Single-Up (1-Up)</div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
-                    Preserves exact MediaBox, TrimBox, BleedBox & Rotation per record. Ideal for Fiery/RIP imposition.
+                  <div className="text-xs font-semibold text-[var(--text)]">Single-Up (1-Up)</div>
+                  <div className="mt-0.5 text-xs text-[var(--text-muted)]">
+                    Preserves exact MediaBox, TrimBox, BleedBox & Rotation per record for Fiery/RIP imposition.
                   </div>
                 </div>
               </button>
 
               <button
                 type="button"
+                aria-pressed={imp.mode === 'n-up'}
                 onClick={() => updateImp({ mode: 'n-up' })}
-                className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition-all ${
+                className={`flex items-start gap-3 rounded-lg border p-3.5 text-left transition-colors ${
                   imp.mode === 'n-up'
-                    ? 'border-indigo-600 bg-indigo-50/60 ring-1 ring-indigo-600'
-                    : 'border-slate-200 hover:border-slate-300'
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] ring-1 ring-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--bg)] hover:border-[var(--accent-border)]'
                 }`}
               >
-                <Grid2x2 className="mt-0.5 h-5 w-5 shrink-0 text-indigo-600" />
+                <Grid2x2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" aria-hidden="true" />
                 <div>
-                  <div className="text-xs font-bold text-slate-900">N-Up Press Imposition</div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
+                  <div className="text-xs font-semibold text-[var(--text)]">N-Up Press Imposition</div>
+                  <div className="mt-0.5 text-xs text-[var(--text-muted)]">
                     Step-and-repeat onto SRA3/A3/custom sheets with crop marks & Cut & Stack ordering.
                   </div>
                 </div>
@@ -197,14 +201,14 @@ export const StepExport: React.FC<StepExportProps> = ({
 
             {/* N-Up Configuration */}
             {imp.mode === 'n-up' && (
-              <div className="mt-5 space-y-4 border-t border-slate-100 pt-4">
+              <div className="mt-5 space-y-4 border-t border-[var(--border-subtle)] pt-4">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <label className="block">
-                    <span className="text-[11px] font-semibold text-slate-600">Sheet Size Preset</span>
+                    <span className="text-xs font-medium text-[var(--text-secondary)]">Sheet preset</span>
                     <select
                       value={imp.sheetPreset}
                       onChange={(e) => handlePresetChange(e.target.value as SheetPresetKey)}
-                      className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                      className="mt-1 min-h-8 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs text-[var(--text)]"
                     >
                       {Object.entries(SHEET_PRESETS).map(([key, val]) => (
                         <option key={key} value={key}>
@@ -216,21 +220,24 @@ export const StepExport: React.FC<StepExportProps> = ({
                   </label>
 
                   <label className="block">
-                    <span className="text-[11px] font-semibold text-slate-600">Sheet Width (mm)</span>
+                    <span className="text-xs font-medium text-[var(--text-secondary)]">Sheet width (mm)</span>
                     <input
                       type="number"
                       min={50}
                       value={imp.sheetWidthMm}
                       onChange={(e) =>
-                        updateImp({ sheetPreset: 'custom', sheetWidthMm: Math.max(50, Number(e.target.value) || 50) })
+                        updateImp({
+                          sheetPreset: 'custom',
+                          sheetWidthMm: Math.max(50, Number(e.target.value) || 50),
+                        })
                       }
-                      className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                      className="mt-1 min-h-8 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
                     />
                   </label>
 
                   <div className="flex items-end gap-1.5">
                     <label className="block flex-1">
-                      <span className="text-[11px] font-semibold text-slate-600">Sheet Height (mm)</span>
+                      <span className="text-xs font-medium text-[var(--text-secondary)]">Sheet height (mm)</span>
                       <input
                         type="number"
                         min={50}
@@ -241,11 +248,12 @@ export const StepExport: React.FC<StepExportProps> = ({
                             sheetHeightMm: Math.max(50, Number(e.target.value) || 50),
                           })
                         }
-                        className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                        className="mt-1 min-h-8 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
                       />
                     </label>
                     <button
                       type="button"
+                      aria-label="Swap sheet width and height"
                       title="Swap sheet orientation"
                       onClick={() =>
                         updateImp({
@@ -254,25 +262,25 @@ export const StepExport: React.FC<StepExportProps> = ({
                           sheetHeightMm: imp.sheetWidthMm,
                         })
                       }
-                      className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50"
+                      className="flex min-h-8 min-w-8 items-center justify-center rounded-md border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-subtle)]"
                     >
-                      <ArrowLeftRight className="h-4 w-4" />
+                      <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
                     </button>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                  <label className="flex items-center gap-2 pt-4 text-xs font-semibold text-slate-700">
+                  <label className="flex min-h-8 cursor-pointer items-center gap-2 pt-4 text-xs font-semibold text-[var(--text-secondary)]">
                     <input
                       type="checkbox"
                       checked={imp.autoFit}
                       onChange={(e) => updateImp({ autoFit: e.target.checked })}
-                      className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                      className="h-4 w-4 rounded border-[var(--border)]"
                     />
                     Auto-fit
                   </label>
                   <label className="block">
-                    <span className="text-[11px] font-semibold text-slate-600">Columns</span>
+                    <span className="text-xs font-medium text-[var(--text-secondary)]">Columns</span>
                     <input
                       type="number"
                       min={1}
@@ -280,11 +288,11 @@ export const StepExport: React.FC<StepExportProps> = ({
                       disabled={imp.autoFit}
                       value={imp.autoFit ? layout.columns : imp.columns}
                       onChange={(e) => updateImp({ columns: Math.max(1, Number(e.target.value) || 1) })}
-                      className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1.5 font-mono text-xs disabled:bg-slate-100"
+                      className="mt-1 min-h-8 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--text)] disabled:opacity-55"
                     />
                   </label>
                   <label className="block">
-                    <span className="text-[11px] font-semibold text-slate-600">Rows</span>
+                    <span className="text-xs font-medium text-[var(--text-secondary)]">Rows</span>
                     <input
                       type="number"
                       min={1}
@@ -292,11 +300,11 @@ export const StepExport: React.FC<StepExportProps> = ({
                       disabled={imp.autoFit}
                       value={imp.autoFit ? layout.rows : imp.rows}
                       onChange={(e) => updateImp({ rows: Math.max(1, Number(e.target.value) || 1) })}
-                      className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1.5 font-mono text-xs disabled:bg-slate-100"
+                      className="mt-1 min-h-8 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--text)] disabled:opacity-55"
                     />
                   </label>
                   <label className="block">
-                    <span className="text-[11px] font-semibold text-slate-600">Gutter (mm)</span>
+                    <span className="text-xs font-medium text-[var(--text-secondary)]">Gutter (mm)</span>
                     <input
                       type="number"
                       min={0}
@@ -306,67 +314,70 @@ export const StepExport: React.FC<StepExportProps> = ({
                         const v = Math.max(0, Number(e.target.value) || 0);
                         updateImp({ gutterXMm: v, gutterYMm: v });
                       }}
-                      className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1.5 font-mono text-xs"
+                      className="mt-1 min-h-8 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
                     />
                   </label>
                   <label className="block">
-                    <span className="text-[11px] font-semibold text-slate-600">Margin (mm)</span>
+                    <span className="text-xs font-medium text-[var(--text-secondary)]">Margin (mm)</span>
                     <input
                       type="number"
                       min={0}
                       step={1}
                       value={imp.marginMm}
                       onChange={(e) => updateImp({ marginMm: Math.max(0, Number(e.target.value) || 0) })}
-                      className="mt-1 w-full rounded-lg border border-slate-200 px-2 py-1.5 font-mono text-xs"
+                      className="mt-1 min-h-8 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-mono text-xs tabular-nums text-[var(--text)]"
                     />
                   </label>
                 </div>
 
                 <div className="flex flex-wrap gap-5 pt-1">
-                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                  <label className="flex min-h-7 cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
                     <input
                       type="checkbox"
                       checked={imp.cutAndStack}
                       onChange={(e) => updateImp({ cutAndStack: e.target.checked })}
-                      className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                      className="h-4 w-4 rounded border-[var(--border)]"
                     />
-                    <Scissors className="h-3.5 w-3.5 text-indigo-600" />
-                    Cut & Stack Ordering (guillotined stacks stay sequential)
+                    <Scissors className="h-3.5 w-3.5 text-[var(--accent)]" aria-hidden="true" />
+                    Cut & Stack ordering (guillotined stacks stay sequential)
                   </label>
 
-                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                  <label className="flex min-h-7 cursor-pointer items-center gap-2 text-xs font-semibold text-[var(--text-secondary)]">
                     <input
                       type="checkbox"
                       checked={imp.cropMarks}
                       onChange={(e) => updateImp({ cropMarks: e.target.checked })}
-                      className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                      className="h-4 w-4 rounded border-[var(--border)]"
                     />
-                    Registration-Black Crop Marks
+                    Registration-black crop marks
                   </label>
                 </div>
 
                 {!layout.fits && (
-                  <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
-                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <div
+                    role="alert"
+                    className="flex items-center gap-2 rounded-md border border-[var(--warning-border)] bg-[var(--warning-soft)] px-3 py-2 text-xs font-medium text-[var(--warning-text)]"
+                  >
+                    <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
                     The selected grid ({layout.columns}×{layout.rows}) exceeds the {imp.sheetWidthMm}×{imp.sheetHeightMm} mm sheet. Reduce columns/rows or increase sheet size.
                   </div>
                 )}
 
                 {basePdf.pageCount > 1 && (
-                  <p className="text-[11px] text-slate-500">
-                    Duplex note: Multi-page PDFs automatically mirror columns horizontally on even-numbered (back) pages for accurate front-to-back registration.
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Duplex note: Multi-page PDFs automatically mirror columns horizontally on even-numbered (back) pages for front-to-back registration.
                   </p>
                 )}
               </div>
             )}
-          </div>
+          </section>
 
           {/* Batching & File Naming */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-            <h2 className="mb-3 text-sm font-bold text-slate-900">Batch Splitting & File Output</h2>
+          <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5">
+            <h2 className="mb-3 text-sm font-semibold text-[var(--text)]">Batch splitting & file naming</h2>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <label className="block">
-                <span className="text-[11px] font-semibold text-slate-600">Output File Name Prefix</span>
+                <span className="text-xs font-medium text-[var(--text-secondary)]">Output file prefix</span>
                 <input
                   type="text"
                   value={exportSettings.fileNamePrefix}
@@ -374,13 +385,13 @@ export const StepExport: React.FC<StepExportProps> = ({
                     onChangeExportSettings({ ...exportSettings, fileNamePrefix: e.target.value })
                   }
                   placeholder="vdp-output"
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                  className="mt-1 min-h-8 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-3 py-1 text-xs text-[var(--text)] placeholder:text-[var(--text-muted)]"
                 />
               </label>
 
               <label className="block">
-                <span className="text-[11px] font-semibold text-slate-600">
-                  Split Into Chunks (for fast RIP & low RAM)
+                <span className="text-xs font-medium text-[var(--text-secondary)]">
+                  Split into chunks (RIP & RAM)
                 </span>
                 <select
                   value={[0, 250, 500, 1000, 2500].includes(exportSettings.chunkSize) ? exportSettings.chunkSize : 'custom'}
@@ -390,7 +401,7 @@ export const StepExport: React.FC<StepExportProps> = ({
                       onChangeExportSettings({ ...exportSettings, chunkSize: val });
                     }
                   }}
-                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                  className="mt-1 min-h-8 w-full rounded-md border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1 text-xs text-[var(--text)]"
                 >
                   <option value={0}>Single PDF file (all {totalRecords.toLocaleString()} records)</option>
                   <option value={250}>Every 250 records</option>
@@ -400,26 +411,28 @@ export const StepExport: React.FC<StepExportProps> = ({
                 </select>
               </label>
             </div>
-          </div>
+          </section>
         </div>
 
         {/* Right: Imposition Preview & Export Trigger */}
         <div className="space-y-5 lg:col-span-5">
           {/* N-Up Sheet Visual Diagram */}
           {imp.mode === 'n-up' && (
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-              <div className="mb-2 flex items-center justify-between">
-                <h2 className="text-xs font-bold text-slate-800">
-                  Sheet 1 Imposition Preview ({layout.columns}×{layout.rows} = {layout.perSheet}-Up)
+            <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold text-[var(--text)]">
+                  Sheet 1 imposition ({layout.columns}×{layout.rows} = {layout.perSheet}-Up)
                 </h2>
-                <span className="font-mono text-[11px] text-slate-500">
+                <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
                   {imp.sheetWidthMm} × {imp.sheetHeightMm} mm
                 </span>
               </div>
-              <div className="flex items-center justify-center rounded-xl bg-slate-100 p-4">
+              <div className="canvas-workspace-bg flex items-center justify-center rounded-md border border-[var(--border-subtle)] p-4">
                 <svg
                   viewBox={`0 0 ${layout.sheetWidthPt} ${layout.sheetHeightPt}`}
-                  className="max-h-56 w-full rounded border border-slate-300 bg-white shadow-xs"
+                  className="max-h-56 w-full border border-slate-300 bg-white shadow-sm"
+                  role="img"
+                  aria-label={`Sheet 1 imposition diagram showing ${layout.columns} columns by ${layout.rows} rows`}
                 >
                   {Array.from({ length: layout.rows }).map((_, r) =>
                     Array.from({ length: layout.columns }).map((__, c) => {
@@ -442,7 +455,7 @@ export const StepExport: React.FC<StepExportProps> = ({
                             width={layout.itemWidthPt}
                             height={layout.itemHeightPt}
                             fill={recOffset !== null ? '#eef2ff' : '#f8fafc'}
-                            stroke={recOffset !== null ? '#4f46e5' : '#cbd5e1'}
+                            stroke={recOffset !== null ? '#3730a3' : '#94a3b8'}
                             strokeWidth={2}
                           />
                           <text
@@ -453,7 +466,7 @@ export const StepExport: React.FC<StepExportProps> = ({
                             fontSize={Math.min(layout.itemWidthPt, layout.itemHeightPt) * 0.22}
                             fontFamily="monospace"
                             fontWeight="700"
-                            fill={recOffset !== null ? '#3730a3' : '#94a3b8'}
+                            fill={recOffset !== null ? '#312e81' : '#64748b'}
                           >
                             {recOffset !== null ? `#${recOffset + 1}` : 'Empty'}
                           </text>
@@ -463,78 +476,89 @@ export const StepExport: React.FC<StepExportProps> = ({
                   )}
                 </svg>
               </div>
-              <p className="mt-2 text-[11px] text-slate-500">
+              <p className="mt-2 text-xs text-[var(--text-muted)]">
                 {imp.cutAndStack
-                  ? `Cut & Stack active: Sheet 1 prints records spaced by ${sheetsForFirstChunk} sheets so each cut pile stays in order.`
+                  ? `Cut & Stack active: Sheet 1 prints records spaced by ${sheetsForFirstChunk} sheets so each cut pile stays sequential.`
                   : 'Standard row-by-row ordering.'}
               </p>
-            </div>
+            </section>
           )}
 
           {/* Summary + Generate CTA */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-            <h2 className="mb-3 flex items-center gap-2 text-sm font-bold text-slate-900">
-              <Layers className="h-4 w-4 text-indigo-600" />
-              Job Export Summary
+          <section className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5">
+            <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+              <Layers className="h-4 w-4 text-[var(--accent)]" aria-hidden="true" />
+              Job export summary
             </h2>
 
-            <dl className="space-y-2 text-xs">
-              <div className="flex justify-between">
-                <dt className="text-slate-500">Base PDF</dt>
-                <dd className="font-semibold text-slate-800">
+            <dl className="divide-y divide-[var(--border-subtle)] text-xs">
+              <div className="flex justify-between py-2">
+                <dt className="text-[var(--text-muted)]">Base PDF</dt>
+                <dd className="font-semibold text-[var(--text)]">
                   {basePdf.fileName} ({basePdf.pageCount}p)
                 </dd>
               </div>
-              <div className="flex justify-between">
-                <dt className="text-slate-500">Records</dt>
-                <dd className="font-mono font-bold text-slate-800">{totalRecords.toLocaleString()}</dd>
+              <div className="flex justify-between py-2">
+                <dt className="text-[var(--text-muted)]">Records</dt>
+                <dd className="font-mono font-bold tabular-nums text-[var(--text)]">
+                  {totalRecords.toLocaleString()}
+                </dd>
               </div>
-              <div className="flex justify-between">
-                <dt className="text-slate-500">Variable Fields</dt>
-                <dd className="font-mono font-semibold text-slate-800">{fields.length}</dd>
+              <div className="flex justify-between py-2">
+                <dt className="text-[var(--text-muted)]">Variable fields</dt>
+                <dd className="font-mono font-semibold tabular-nums text-[var(--text)]">
+                  {fields.length}
+                </dd>
               </div>
-              <div className="flex justify-between">
-                <dt className="text-slate-500">Total Output Pages</dt>
-                <dd className="font-mono font-semibold text-slate-800">
+              <div className="flex justify-between py-2">
+                <dt className="text-[var(--text-muted)]">Total output pages</dt>
+                <dd className="font-mono font-semibold tabular-nums text-[var(--text)]">
                   {totalPagesAllFiles.toLocaleString()} {imp.mode === 'n-up' ? 'press sheets' : 'pages'}
                 </dd>
               </div>
-              <div className="flex justify-between">
-                <dt className="text-slate-500">Output Files</dt>
-                <dd className="font-mono font-semibold text-slate-800">
+              <div className="flex justify-between py-2">
+                <dt className="text-[var(--text-muted)]">Output files</dt>
+                <dd className="font-mono font-semibold tabular-nums text-[var(--text)]">
                   {totalFiles} PDF{totalFiles === 1 ? '' : 's'}
                 </dd>
               </div>
             </dl>
 
             {error && (
-              <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+              <div
+                role="alert"
+                className="mt-4 rounded-md border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-xs font-medium text-[var(--danger)]"
+              >
                 {error}
               </div>
             )}
 
             {/* Progress bar */}
             {exporting && progress && (
-              <div className="mt-4 rounded-xl border border-indigo-100 bg-indigo-50/50 p-3">
-                <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-indigo-900">
+              <div
+                role="status"
+                aria-live="polite"
+                className="mt-4 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] p-3"
+              >
+                <div className="mb-1.5 flex items-center justify-between text-xs font-semibold text-[var(--accent-text)]">
                   <span className="flex items-center gap-1.5">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                     {progress.message}
                   </span>
-                  <span className="font-mono">{progressPct}%</span>
+                  <span className="font-mono tabular-nums">{progressPct}%</span>
                 </div>
-                <div className="h-2 overflow-hidden rounded-full bg-indigo-100">
+                <div className="h-2 overflow-hidden rounded-full bg-[var(--surface)]">
                   <div
-                    className="h-full rounded-full bg-indigo-600 transition-all duration-150"
+                    className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-150 motion-reduce:transition-none"
                     style={{ width: `${progressPct}%` }}
                   />
                 </div>
                 <button
                   type="button"
                   onClick={() => abortRef.current?.abort()}
-                  className="mt-2 text-[11px] font-semibold text-rose-600 hover:underline"
+                  className="mt-2 min-h-7 text-xs font-semibold text-[var(--danger)] hover:underline"
                 >
-                  Cancel Export
+                  Cancel export
                 </button>
               </div>
             )}
@@ -543,27 +567,27 @@ export const StepExport: React.FC<StepExportProps> = ({
               type="button"
               disabled={exporting || totalRecords === 0 || (imp.mode === 'n-up' && !layout.fits)}
               onClick={handleExport}
-              className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-bold text-white shadow-sm hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+              className="mt-5 flex min-h-11 w-full items-center justify-center gap-2 rounded-md bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--accent-hover)] disabled:cursor-not-allowed disabled:opacity-45"
             >
-              <Download className="h-4 w-4" />
-              {exporting ? 'Generating Press-Ready PDF...' : 'Generate Press-Ready PDF'}
+              <Download className="h-4 w-4" aria-hidden="true" />
+              {exporting ? 'Generating press-ready PDF...' : 'Generate press-ready PDF'}
             </button>
 
             {/* Generated File Downloads */}
             {exportedFiles.length > 0 && (
-              <div className="mt-4 space-y-2 border-t border-slate-100 pt-4">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-700">
-                  <CheckCircle2 className="h-4 w-4" />
-                  Export Complete ({exportedFiles.length} file{exportedFiles.length > 1 ? 's' : ''})
+              <div className="mt-4 space-y-2 border-t border-[var(--border-subtle)] pt-4">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--success)]">
+                  <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                  Export complete ({exportedFiles.length} file{exportedFiles.length > 1 ? 's' : ''})
                 </div>
                 {exportedFiles.map((file) => (
                   <div
                     key={file.fileName}
-                    className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
+                    className="flex items-center justify-between rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] px-3 py-2"
                   >
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold text-slate-800">{file.fileName}</div>
-                      <div className="text-[10px] text-slate-500">
+                      <div className="truncate text-xs font-semibold text-[var(--text)]">{file.fileName}</div>
+                      <div className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
                         Records {file.recordStart}–{file.recordEnd} · {file.pageCount} pages ·{' '}
                         {(file.bytes.byteLength / 1024).toFixed(0)} KB
                       </div>
@@ -571,7 +595,7 @@ export const StepExport: React.FC<StepExportProps> = ({
                     <button
                       type="button"
                       onClick={() => triggerPdfDownload(file)}
-                      className="ml-2 shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                      className="ml-2 min-h-8 shrink-0 rounded-md bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-white transition-colors hover:bg-[var(--accent-hover)]"
                     >
                       Download
                     </button>
@@ -579,7 +603,7 @@ export const StepExport: React.FC<StepExportProps> = ({
                 ))}
               </div>
             )}
-          </div>
+          </section>
         </div>
       </div>
     </div>
