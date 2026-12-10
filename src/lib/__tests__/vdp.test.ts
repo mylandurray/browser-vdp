@@ -1,5 +1,16 @@
 import { describe, it, expect } from 'vitest';
-import { PDFDocument, rgb, degrees } from 'pdf-lib';
+import {
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFName,
+  PDFNumber,
+  PDFRawStream,
+  PDFRef,
+  PDFString,
+  rgb,
+  degrees,
+} from 'pdf-lib';
 import * as XLSX from 'xlsx';
 import {
   mmToPt,
@@ -530,6 +541,231 @@ describe('Non-destructive pdf-lib Form XObject export (always same as input PDF)
     expect(outPage.getRotation().angle).toBe(90);
     expect(outPage.getTrimBox().width).toBeCloseTo(mmToPt(100), 1);
     expect(outPage.getTrimBox().height).toBeCloseTo(mmToPt(148), 1);
+  });
+
+  it('preserves non-zero MediaBox origin without clipping or shifting Form XObject BBox', async () => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([600, 800]);
+    page.setMediaBox(-36, -24, 600, 800);
+    page.setTrimBox(0, 0, 528, 752);
+    page.drawRectangle({ x: -20, y: -10, width: 100, height: 80, color: rgb(0.1, 0.5, 0.2) });
+    const srcBytes = await doc.save();
+    const basePdf = await inspectBasePdfBytes(srcBytes, 'offset-origin.pdf');
+
+    const rules: NumberingRule[] = [
+      { id: 'r1', key: 'SEQ_1', prefix: '', start: 1, step: 1, count: 2, padLength: 3, suffix: '' },
+    ];
+    const files = await exportVdpPdfs({
+      basePdf,
+      spreadsheet: null,
+      numberingRules: rules,
+      fields: [],
+      customFonts: [],
+      exportSettings: DEFAULT_EXPORT_SETTINGS,
+    });
+
+    const outDoc = await PDFDocument.load(files[0].bytes);
+    const outPage = outDoc.getPage(0);
+    const mb = outPage.getMediaBox();
+    expect(mb.x).toBeCloseTo(-36, 4);
+    expect(mb.y).toBeCloseTo(-24, 4);
+    expect(mb.width).toBeCloseTo(600, 4);
+    expect(mb.height).toBeCloseTo(800, 4);
+
+    // Inspect the embedded Form XObject BBox directly
+    const xObjects = outPage.node.Resources()?.lookupMaybe(PDFName.of('XObject'), PDFDict);
+    expect(xObjects).toBeDefined();
+    const artRef = xObjects!.entries()[0][1];
+    const artStream = outDoc.context.lookup(artRef) as PDFRawStream;
+    expect(artStream).toBeInstanceOf(PDFRawStream);
+    const bbox = artStream.dict.lookup(PDFName.of('BBox'), PDFArray);
+    expect(bbox.lookup(0, PDFNumber).asNumber()).toBeCloseTo(-36, 4);
+    expect(bbox.lookup(1, PDFNumber).asNumber()).toBeCloseTo(-24, 4);
+    expect(bbox.lookup(2, PDFNumber).asNumber()).toBeCloseTo(564, 4);
+    expect(bbox.lookup(3, PDFNumber).asNumber()).toBeCloseTo(776, 4);
+    expect(artStream.dict.get(PDFName.of('Matrix'))).toBeUndefined();
+  });
+
+  it('preserves /OutputIntents, /OCProperties (with matching OCG refs), /Group, /UserUnit, /ArtBox, /Annots, and PDF/X /Info', async () => {
+    const doc = await PDFDocument.create({ updateMetadata: false });
+    const ctx = doc.context;
+    const N = (s: string) => PDFName.of(s);
+
+    // Add /OutputIntents
+    const oiDict = ctx.obj({
+      Type: N('OutputIntent'),
+      S: N('GTS_PDFX'),
+      OutputConditionIdentifier: PDFString.of('FOGRA39'),
+    });
+    doc.catalog.set(N('OutputIntents'), ctx.obj([ctx.register(oiDict)]));
+
+    // Add /OCProperties with a hidden dieline layer in /D /OFF
+    const hiddenOcgRef = ctx.register(ctx.obj({ Type: N('OCG'), Name: PDFString.of('Dieline') }));
+    doc.catalog.set(
+      N('OCProperties'),
+      ctx.obj({
+        OCGs: [hiddenOcgRef],
+        D: { BaseState: N('ON'), OFF: [hiddenOcgRef] },
+      }),
+    );
+
+    // Add PDF/X /Info entries
+    const infoRef = ctx.register(
+      ctx.obj({
+        GTS_PDFXVersion: PDFString.of('PDF/X-4'),
+        Trapped: N('False'),
+      }),
+    );
+    ctx.trailerInfo.Info = infoRef;
+
+    const page = doc.addPage([300, 400]);
+    page.drawRectangle({ x: 10, y: 10, width: 100, height: 100, color: rgb(0.5, 0.2, 0.1) });
+
+    // Attach OCG to page Resources /Properties
+    const props = ctx.obj({ OC1: hiddenOcgRef });
+    page.node.Resources()!.set(N('Properties'), props);
+
+    // Page-level /Group, /UserUnit, /ArtBox, /Annots
+    page.node.set(N('Group'), ctx.obj({ Type: N('Group'), S: N('Transparency'), CS: N('DeviceCMYK') }));
+    page.node.set(N('UserUnit'), PDFNumber.of(2.5));
+    page.setArtBox(12, 14, 276, 372);
+    const annotRef = ctx.register(
+      ctx.obj({
+        Type: N('Annot'),
+        Subtype: N('Stamp'),
+        Rect: [20, 20, 80, 60],
+        F: 4,
+        P: page.ref,
+      }),
+    );
+    page.node.set(N('Annots'), ctx.obj([annotRef]));
+
+    const srcBytes = await doc.save();
+    const basePdf = await inspectBasePdfBytes(srcBytes, 'press-pdfx4.pdf');
+
+    const rules: NumberingRule[] = [
+      { id: 'r1', key: 'SEQ_1', prefix: '', start: 1, step: 1, count: 2, padLength: 3, suffix: '' },
+    ];
+    const files = await exportVdpPdfs({
+      basePdf,
+      spreadsheet: null,
+      numberingRules: rules,
+      fields: [],
+      customFonts: [],
+      exportSettings: DEFAULT_EXPORT_SETTINGS,
+    });
+
+    const outDoc = await PDFDocument.load(files[0].bytes, { updateMetadata: false });
+    const outCtx = outDoc.context;
+
+    // 1. /OutputIntents preserved
+    const outOi = outDoc.catalog.lookupMaybe(N('OutputIntents'), PDFArray);
+    expect(outOi?.size()).toBe(1);
+    const outOiDict = outOi!.lookup(0, PDFDict);
+    expect(outOiDict.lookup(N('OutputConditionIdentifier'), PDFString).decodeText()).toBe('FOGRA39');
+
+    // 2. /OCProperties preserved AND OCG PDFRef matches Form XObject's /Resources /Properties /OC1
+    const outOcp = outDoc.catalog.lookupMaybe(N('OCProperties'), PDFDict);
+    expect(outOcp).toBeDefined();
+    const outOff = outOcp!.lookupMaybe(N('D'), PDFDict)!.lookupMaybe(N('OFF'), PDFArray);
+    expect(outOff?.size()).toBe(1);
+    const offOcgRef = outOff!.get(0);
+    expect(offOcgRef).toBeInstanceOf(PDFRef);
+
+    const outPage0 = outDoc.getPage(0);
+    const outPage1 = outDoc.getPage(1);
+    const xObjs = outPage0.node.Resources()!.lookup(N('XObject'), PDFDict);
+    const artForm = outCtx.lookup(xObjs.entries()[0][1]) as PDFRawStream;
+    expect(artForm).toBeInstanceOf(PDFRawStream);
+    const formProps = artForm.dict.lookup(N('Resources'), PDFDict).lookup(N('Properties'), PDFDict);
+    expect(formProps.get(N('OC1'))).toBe(offOcgRef);
+
+    // 3. /Group, /UserUnit, /ArtBox preserved on every output page
+    for (const op of [outPage0, outPage1]) {
+      const grp = op.node.lookupMaybe(N('Group'), PDFDict);
+      expect(grp?.lookup(N('CS'))).toBe(N('DeviceCMYK'));
+      expect(op.node.lookup(N('UserUnit'), PDFNumber).asNumber()).toBeCloseTo(2.5, 4);
+      const artBox = op.getArtBox();
+      expect(artBox.x).toBeCloseTo(12, 4);
+      expect(artBox.width).toBeCloseTo(276, 4);
+
+      // 4. /Annots preserved and /P points to each respective output page
+      const annots = op.node.Annots();
+      expect(annots?.size()).toBe(1);
+      const annotDict = annots!.lookup(0, PDFDict);
+      expect(annotDict.lookup(N('Subtype'))).toBe(N('Stamp'));
+      expect(annotDict.get(N('P'))).toBe(op.ref);
+    }
+
+    // 5. Trailer /Info PDF/X entries preserved
+    const outInfo = outCtx.lookup(outCtx.trailerInfo.Info, PDFDict);
+    expect(outInfo.lookup(N('GTS_PDFXVersion'), PDFString).decodeText()).toBe('PDF/X-4');
+    expect(outInfo.lookup(N('Trapped'))).toBe(N('False'));
+  });
+
+  it('reads and preserves inherited /CropBox from parent /Pages tree node', async () => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([400, 600]);
+    page.drawRectangle({ x: 50, y: 50, width: 100, height: 100, color: rgb(0.2, 0.2, 0.8) });
+    // Put /CropBox on parent /Pages node instead of the page leaf
+    const parent = page.node.Parent()!;
+    parent.set(PDFName.of('CropBox'), doc.context.obj([20, 30, 380, 570]));
+    page.node.delete(PDFName.of('CropBox'));
+
+    const srcBytes = await doc.save();
+    const basePdf = await inspectBasePdfBytes(srcBytes, 'inherited-crop.pdf');
+    expect(basePdf.pages[0].cropBox).toEqual({ x: 20, y: 30, width: 360, height: 540 });
+
+    const rules: NumberingRule[] = [
+      { id: 'r1', key: 'SEQ_1', prefix: '', start: 1, step: 1, count: 1, padLength: 1, suffix: '' },
+    ];
+    const files = await exportVdpPdfs({
+      basePdf,
+      spreadsheet: null,
+      numberingRules: rules,
+      fields: [],
+      customFonts: [],
+      exportSettings: DEFAULT_EXPORT_SETTINGS,
+    });
+
+    const outDoc = await PDFDocument.load(files[0].bytes);
+    const outCrop = outDoc.getPage(0).getCropBox();
+    expect(outCrop).toEqual({ x: 20, y: 30, width: 360, height: 540 });
+  });
+
+  it('preserves single plain content stream bytes verbatim without re-encoding', async () => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([200, 200]);
+    page.drawRectangle({ x: 10, y: 10, width: 50, height: 50, color: rgb(0.3, 0.4, 0.5) });
+    const srcBytes = await doc.save();
+
+    const reloadedSrc = await PDFDocument.load(srcBytes);
+    const srcContents = reloadedSrc.getPage(0).node.Contents()!;
+    const srcRaw = (
+      srcContents instanceof PDFArray
+        ? reloadedSrc.context.lookup(srcContents.get(0))
+        : srcContents
+    ) as PDFRawStream;
+    const expectedRawBytes = srcRaw.getContents();
+
+    const basePdf = await inspectBasePdfBytes(srcBytes, 'verbatim-stream.pdf');
+    const rules: NumberingRule[] = [
+      { id: 'r1', key: 'SEQ_1', prefix: '', start: 1, step: 1, count: 1, padLength: 1, suffix: '' },
+    ];
+    const files = await exportVdpPdfs({
+      basePdf,
+      spreadsheet: null,
+      numberingRules: rules,
+      fields: [],
+      customFonts: [],
+      exportSettings: DEFAULT_EXPORT_SETTINGS,
+    });
+
+    const outDoc = await PDFDocument.load(files[0].bytes);
+    const xObjs = outDoc.getPage(0).node.Resources()!.lookup(PDFName.of('XObject'), PDFDict);
+    const artForm = outDoc.context.lookup(xObjs.entries()[0][1]) as PDFRawStream;
+    expect(artForm).toBeInstanceOf(PDFRawStream);
+    expect(artForm.getContents()).toEqual(expectedRawBytes);
   });
 });
 

@@ -5,8 +5,12 @@ import { buildPageMeta } from './coordinates';
 function readOptionalBox(
   pageNode: ReturnType<PDFDocument['getPage']>['node'],
   key: string,
+  inheritable = false,
 ): PdfBox | null {
-  const raw = pageNode.lookup(PDFName.of(key));
+  const attr = inheritable
+    ? pageNode.getInheritableAttribute(PDFName.of(key))
+    : pageNode.get(PDFName.of(key));
+  const raw = attr ? pageNode.context.lookup(attr) : undefined;
   if (!(raw instanceof PDFArray) || raw.size() < 4) return null;
   const nums: number[] = [];
   for (let i = 0; i < 4; i++) {
@@ -31,13 +35,13 @@ function readOptionalBox(
  * using pdf-lib only (browser + Node safe).
  */
 export async function inspectBasePdfBytes(bytes: Uint8Array, fileName: string): Promise<LoadedPdf> {
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false });
+  const doc = await PDFDocument.load(bytes, { ignoreEncryption: false, updateMetadata: false });
   const pages: PdfPageMeta[] = [];
 
   for (let i = 0; i < doc.getPageCount(); i++) {
     const page = doc.getPage(i);
     const mediaBox = page.getMediaBox();
-    const rawCrop = readOptionalBox(page.node, 'CropBox');
+    const rawCrop = readOptionalBox(page.node, 'CropBox', true);
     const rawTrim = readOptionalBox(page.node, 'TrimBox');
     const rawBleed = readOptionalBox(page.node, 'BleedBox');
     const rotationDeg = page.getRotation().angle;

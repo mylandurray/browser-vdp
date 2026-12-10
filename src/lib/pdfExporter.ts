@@ -1,11 +1,22 @@
 import {
+  PDFArray,
+  PDFContentStream,
+  PDFDict,
   PDFDocument,
+  PDFName,
+  PDFObjectCopier,
+  PDFRawStream,
   StandardFonts,
   cmyk,
+  decodePDFRawStream,
   degrees,
+  drawObject,
+  popGraphicsState,
+  pushGraphicsState,
   type PDFFont,
+  type PDFObject,
   type PDFPage,
-  type PDFEmbeddedPage,
+  type PDFRef,
 } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import type {
@@ -342,6 +353,172 @@ async function drawFieldOnPage(
   }
 }
 
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+interface PreparedSourcePage {
+  formRef: PDFRef | null;
+  mediaBox: PDFArray;
+  cropBox?: PDFObject;
+  trimBox?: PDFObject;
+  bleedBox?: PDFObject;
+  artBox?: PDFObject;
+  rotate?: PDFObject;
+  userUnit?: PDFObject;
+  group?: PDFObject;
+  separationInfo?: PDFObject;
+  metadata?: PDFObject;
+  /** Pre-copied annotation entry maps (without /P) so indirect streams like /AP are shared across records */
+  annotEntries?: [PDFName, PDFObject][][];
+}
+
+/**
+ * Copy a source page's content stream(s), resources, boxes, and prepress attributes
+ * into `outDoc` using a single shared `PDFObjectCopier` so that:
+ *  - Original artwork coordinates & non-zero MediaBox origins are preserved 1:1 (no clipping or shift)
+ *  - Single plain content streams keep their raw bytes & original filter untouched (no re-encoding)
+ *  - OCG references inside Resources match the document's /OCProperties
+ *  - Page /Group, /UserUnit, /ArtBox, /SeparationInfo, /Metadata, and /Annots are preserved
+ */
+function prepareSourcePage(
+  srcDoc: PDFDocument,
+  outDoc: PDFDocument,
+  copier: PDFObjectCopier,
+  pageIndex: number,
+): PreparedSourcePage {
+  const N = (s: string) => PDFName.of(s);
+  const ctx = outDoc.context;
+  const srcPage = srcDoc.getPage(pageIndex);
+  const node = srcPage.node;
+
+  const rawMediaBox = node.MediaBox();
+  const mediaBox = copier.copy(rawMediaBox) as PDFArray;
+  const mb = srcPage.getMediaBox();
+
+  let formRef: PDFRef | null = null;
+  const contents = node.Contents();
+  if (contents) {
+    const rawItems =
+      contents instanceof PDFArray
+        ? contents.asArray().map((r) => srcDoc.context.lookup(r)).filter(Boolean)
+        : [contents];
+
+    if (rawItems.length > 0) {
+      const formMeta: {
+        Type: string;
+        Subtype: string;
+        FormType: number;
+        BBox: number[];
+        Resources?: PDFObject;
+      } = {
+        Type: 'XObject',
+        Subtype: 'Form',
+        FormType: 1,
+        BBox: [mb.x, mb.y, mb.x + mb.width, mb.y + mb.height],
+      };
+
+      const res = node.getInheritableAttribute(N('Resources'));
+      if (res) formMeta.Resources = copier.copy(res);
+
+      const singleRaw = rawItems.length === 1 && rawItems[0] instanceof PDFRawStream ? rawItems[0] : null;
+      const isPlainSingleStream =
+        singleRaw !== null &&
+        singleRaw.dict
+          .keys()
+          .every((k) => ['/Length', '/Filter', '/DecodeParms'].includes(k.asString()));
+
+      if (isPlainSingleStream && singleRaw) {
+        const dict = ctx.obj(formMeta);
+        for (const k of ['Filter', 'DecodeParms']) {
+          const v = singleRaw.dict.get(N(k));
+          if (v) dict.set(N(k), copier.copy(v));
+        }
+        formRef = ctx.register(PDFRawStream.of(dict, singleRaw.getContents()));
+      } else {
+        const parts: Uint8Array[] = [];
+        for (const st of rawItems) {
+          if (st instanceof PDFRawStream) {
+            parts.push(decodePDFRawStream(st).decode(), new Uint8Array([10]));
+          } else if (st instanceof PDFContentStream) {
+            parts.push(st.getUnencodedContents(), new Uint8Array([10]));
+          }
+        }
+        if (parts.length > 0) {
+          formRef = ctx.register(ctx.flateStream(concatBytes(parts), formMeta));
+        }
+      }
+    }
+  }
+
+  const copyOptional = (key: string, inheritable = false): PDFObject | undefined => {
+    const attr = inheritable ? node.getInheritableAttribute(N(key)) : node.get(N(key));
+    return attr ? copier.copy(attr) : undefined;
+  };
+
+  // Pre-copy annotations (excluding /P back-reference to avoid copying the source page node)
+  let annotEntries: [PDFName, PDFObject][][] | undefined;
+  const srcAnnots = node.Annots();
+  if (srcAnnots && srcAnnots.size() > 0) {
+    const entriesList: [PDFName, PDFObject][][] = [];
+    for (let i = 0; i < srcAnnots.size(); i++) {
+      const annot = srcAnnots.lookupMaybe(i, PDFDict);
+      if (!annot) continue;
+      const pairs: [PDFName, PDFObject][] = [];
+      for (const [k, v] of annot.entries()) {
+        if (k.asString() === '/P') continue;
+        pairs.push([k, copier.copy(v)]);
+      }
+      entriesList.push(pairs);
+    }
+    if (entriesList.length > 0) {
+      annotEntries = entriesList;
+    }
+  }
+
+  return {
+    formRef,
+    mediaBox,
+    cropBox: copyOptional('CropBox', true),
+    trimBox: copyOptional('TrimBox'),
+    bleedBox: copyOptional('BleedBox'),
+    artBox: copyOptional('ArtBox'),
+    rotate: copyOptional('Rotate', true),
+    userUnit: copyOptional('UserUnit'),
+    group: copyOptional('Group'),
+    separationInfo: copyOptional('SeparationInfo'),
+    metadata: copyOptional('Metadata'),
+    annotEntries,
+  };
+}
+
+/**
+ * Preserve document-level print metadata (/OutputIntents, /OCProperties, /Metadata, /AcroForm)
+ * and trailer /Info dictionary (e.g. /GTS_PDFXVersion, /Trapped) using the same copier.
+ */
+function copyDocumentPreservationEntries(
+  srcDoc: PDFDocument,
+  outDoc: PDFDocument,
+  copier: PDFObjectCopier,
+): void {
+  const N = (s: string) => PDFName.of(s);
+  for (const key of ['OutputIntents', 'OCProperties', 'Metadata', 'AcroForm']) {
+    const v = srcDoc.catalog.get(N(key));
+    if (v) outDoc.catalog.set(N(key), copier.copy(v));
+  }
+  const srcInfo = srcDoc.context.trailerInfo.Info;
+  if (srcInfo) {
+    outDoc.context.trailerInfo.Info = copier.copy(srcInfo);
+  }
+}
+
 function yieldToMainThread(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -435,22 +612,29 @@ export async function exportVdpPdfs(params: ExportJobParams): Promise<ExportedFi
       message: `Embedding base PDF Form XObjects (file ${chunkIdx + 1} of ${totalChunks})...`,
     });
 
-    const srcDoc = await PDFDocument.load(basePdf.bytes, { ignoreEncryption: false });
-    const outDoc = await PDFDocument.create();
+    const srcDoc = await PDFDocument.load(basePdf.bytes, {
+      ignoreEncryption: false,
+      updateMetadata: false,
+    });
+    const outDoc = await PDFDocument.create({ updateMetadata: false });
     outDoc.registerFontkit(fontkit);
+    const copier = PDFObjectCopier.for(srcDoc.context, outDoc.context);
     const fontCache = new Map<string, FontCacheEntry>();
 
-    // Embed only the base PDF pages actually referenced by this chunk ONCE as Form XObjects
-    const embeddedByPageIndex = new Map<number, PDFEmbeddedPage | null>();
+    // Preserve document-level color profiles, layers (/OCProperties), XMP metadata, and /Info
+    copyDocumentPreservationEntries(srcDoc, outDoc, copier);
+
+    // Prepare only the base PDF pages actually referenced by this chunk ONCE as Form XObjects
+    const preparedByPageIndex = new Map<number, PreparedSourcePage>();
     for (let offset = 0; offset < chunkCount; offset++) {
       for (const p of workItems[recordStart + offset].pageIndices) {
-        if (!embeddedByPageIndex.has(p)) {
-          const srcPage = srcDoc.getPage(p);
-          const hasContents = Boolean(srcPage.node.Contents());
-          embeddedByPageIndex.set(p, hasContents ? await outDoc.embedPage(srcPage) : null);
+        if (!preparedByPageIndex.has(p)) {
+          preparedByPageIndex.set(p, prepareSourcePage(srcDoc, outDoc, copier, p));
         }
       }
     }
+
+    const N = (s: string) => PDFName.of(s);
 
     for (let offset = 0; offset < chunkCount; offset++) {
       if (abortSignal?.aborted) throw new Error('Export cancelled.');
@@ -465,28 +649,55 @@ export async function exportVdpPdfs(params: ExportJobParams): Promise<ExportedFi
 
       for (const p of item.pageIndices) {
         const meta = basePdf.pages[p];
-        if (!meta) continue;
-        const embedded = embeddedByPageIndex.get(p);
+        const prepared = preparedByPageIndex.get(p);
+        if (!meta || !prepared) continue;
 
         const outPage = outDoc.addPage([meta.mediaBox.width, meta.mediaBox.height]);
-        outPage.setMediaBox(meta.mediaBox.x, meta.mediaBox.y, meta.mediaBox.width, meta.mediaBox.height);
-        outPage.setCropBox(meta.cropBox.x, meta.cropBox.y, meta.cropBox.width, meta.cropBox.height);
-        if (meta.trimBox) {
-          outPage.setTrimBox(meta.trimBox.x, meta.trimBox.y, meta.trimBox.width, meta.trimBox.height);
+        outPage.node.set(N('MediaBox'), prepared.mediaBox.clone());
+        if (prepared.cropBox) {
+          outPage.node.set(N('CropBox'), prepared.cropBox.clone());
         }
-        if (meta.bleedBox) {
-          outPage.setBleedBox(meta.bleedBox.x, meta.bleedBox.y, meta.bleedBox.width, meta.bleedBox.height);
+        if (prepared.trimBox) {
+          outPage.node.set(N('TrimBox'), prepared.trimBox.clone());
         }
-        if (meta.rotation !== 0) {
-          outPage.setRotation(degrees(meta.rotation));
+        if (prepared.bleedBox) {
+          outPage.node.set(N('BleedBox'), prepared.bleedBox.clone());
+        }
+        if (prepared.artBox) {
+          outPage.node.set(N('ArtBox'), prepared.artBox.clone());
+        }
+        if (prepared.rotate) {
+          outPage.node.set(N('Rotate'), prepared.rotate.clone());
+        }
+        if (prepared.userUnit) {
+          outPage.node.set(N('UserUnit'), prepared.userUnit.clone());
+        }
+        if (prepared.group) {
+          outPage.node.set(N('Group'), prepared.group.clone());
+        }
+        if (prepared.separationInfo) {
+          outPage.node.set(N('SeparationInfo'), prepared.separationInfo.clone());
+        }
+        if (prepared.metadata) {
+          outPage.node.set(N('Metadata'), prepared.metadata.clone());
+        }
+        if (prepared.annotEntries && prepared.annotEntries.length > 0) {
+          const annotRefs: PDFRef[] = [];
+          for (const entries of prepared.annotEntries) {
+            const annotDict = outDoc.context.obj({});
+            for (const [k, v] of entries) {
+              annotDict.set(k, v.clone());
+            }
+            annotDict.set(N('P'), outPage.ref);
+            annotRefs.push(outDoc.context.register(annotDict));
+          }
+          outPage.node.set(N('Annots'), outDoc.context.obj(annotRefs));
         }
 
-        // Draw untouched original page Form XObject (skip if blank page with no Contents stream)
-        if (embedded) {
-          outPage.drawPage(embedded, {
-            x: meta.mediaBox.x,
-            y: meta.mediaBox.y,
-          });
+        // Draw untouched original page Form XObject at identity CTM (BBox matches exact MediaBox)
+        if (prepared.formRef) {
+          const xObjName = outPage.node.newXObject('Art', prepared.formRef);
+          outPage.pushOperators(pushGraphicsState(), drawObject(xObjName), popGraphicsState());
         }
 
         // Overlay variable fields in true CMYK

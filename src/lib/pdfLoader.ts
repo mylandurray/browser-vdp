@@ -1,4 +1,12 @@
-import { PDFDocument } from 'pdf-lib';
+import {
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFName,
+  PDFObjectCopier,
+  PDFPage,
+  PDFPageLeaf,
+} from 'pdf-lib';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { LoadedPdf } from '../types/vdp';
@@ -24,10 +32,81 @@ export async function loadBasePdf(file: File): Promise<LoadedPdf> {
   return inspectBasePdfBytes(bytes, file.name);
 }
 
+function mergeOcProperties(
+  mergedDoc: PDFDocument,
+  srcDoc: PDFDocument,
+  copier: PDFObjectCopier,
+): void {
+  const N = (s: string) => PDFName.of(s);
+  const srcOcpRaw = srcDoc.catalog.get(N('OCProperties'));
+  if (!srcOcpRaw) return;
+
+  const destOcpExisting = mergedDoc.catalog.lookupMaybe(N('OCProperties'), PDFDict);
+  if (!destOcpExisting) {
+    mergedDoc.catalog.set(N('OCProperties'), copier.copy(srcOcpRaw));
+    return;
+  }
+
+  const srcOcp = srcDoc.context.lookupMaybe(srcOcpRaw, PDFDict);
+  if (!srcOcp) return;
+
+  const appendCopiedArray = (destDict: PDFDict, srcDict: PDFDict, key: string) => {
+    const srcArr = srcDict.lookupMaybe(N(key), PDFArray);
+    if (!srcArr || srcArr.size() === 0) return;
+    let destArr = destDict.lookupMaybe(N(key), PDFArray);
+    if (!destArr) {
+      destArr = mergedDoc.context.obj([]);
+      destDict.set(N(key), destArr);
+    }
+    for (let i = 0; i < srcArr.size(); i++) {
+      destArr.push(copier.copy(srcArr.get(i)));
+    }
+  };
+
+  appendCopiedArray(destOcpExisting, srcOcp, 'OCGs');
+
+  const srcD = srcOcp.lookupMaybe(N('D'), PDFDict);
+  if (srcD) {
+    let destD = destOcpExisting.lookupMaybe(N('D'), PDFDict);
+    if (!destD) {
+      destOcpExisting.set(N('D'), copier.copy(srcD));
+    } else {
+      for (const k of ['ON', 'OFF', 'Order', 'RBGroups', 'AS']) {
+        appendCopiedArray(destD, srcD, k);
+      }
+    }
+  }
+}
+
+function appendDocumentWithPreservedCatalog(
+  mergedDoc: PDFDocument,
+  srcDoc: PDFDocument,
+  onPageAdded: (srcPageIndex: number) => void,
+): void {
+  const N = (s: string) => PDFName.of(s);
+  const copier = PDFObjectCopier.for(srcDoc.context, mergedDoc.context);
+
+  const srcPages = srcDoc.getPages();
+  for (let i = 0; i < srcPages.length; i++) {
+    const copiedNode = copier.copy(srcPages[i].node) as PDFPageLeaf;
+    const ref = mergedDoc.context.register(copiedNode);
+    mergedDoc.addPage(PDFPage.of(copiedNode, ref, mergedDoc));
+    onPageAdded(i);
+  }
+
+  if (!mergedDoc.catalog.get(N('OutputIntents'))) {
+    const oi = srcDoc.catalog.get(N('OutputIntents'));
+    if (oi) mergedDoc.catalog.set(N('OutputIntents'), copier.copy(oi));
+  }
+
+  mergeOcProperties(mergedDoc, srcDoc, copier);
+}
+
 /**
  * Load one or more PDF files (optionally appending to an existing LoadedPdf)
  * by copying all pages into a single combined PDFDocument while preserving
- * each page's boxes, rotation, and source file name.
+ * each page's boxes, rotation, layers (/OCProperties), color profiles (/OutputIntents),
+ * and source file name.
  */
 export async function loadAndMergePdfs(
   files: File[],
@@ -37,24 +116,26 @@ export async function loadAndMergePdfs(
     return loadBasePdf(files[0]);
   }
 
-  const mergedDoc = await PDFDocument.create();
+  const mergedDoc = await PDFDocument.create({ updateMetadata: false });
   const sourceNames: string[] = [];
 
   if (existing) {
-    const existingDoc = await PDFDocument.load(existing.bytes, { ignoreEncryption: false });
-    const copied = await mergedDoc.copyPages(existingDoc, existingDoc.getPageIndices());
-    copied.forEach((p, idx) => {
-      mergedDoc.addPage(p);
+    const existingDoc = await PDFDocument.load(existing.bytes, {
+      ignoreEncryption: false,
+      updateMetadata: false,
+    });
+    appendDocumentWithPreservedCatalog(mergedDoc, existingDoc, (idx) => {
       sourceNames.push(existing.pages[idx]?.sourceFileName ?? existing.fileName);
     });
   }
 
   for (const file of files) {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const srcDoc = await PDFDocument.load(bytes, { ignoreEncryption: false });
-    const copied = await mergedDoc.copyPages(srcDoc, srcDoc.getPageIndices());
-    copied.forEach((p) => {
-      mergedDoc.addPage(p);
+    const srcDoc = await PDFDocument.load(bytes, {
+      ignoreEncryption: false,
+      updateMetadata: false,
+    });
+    appendDocumentWithPreservedCatalog(mergedDoc, srcDoc, () => {
       sourceNames.push(file.name);
     });
   }
